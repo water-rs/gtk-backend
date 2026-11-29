@@ -24,13 +24,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # cargo-semver-checks builds the crate's rustdoc, and the crate links
       # GTK4.
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nasm libasound2-dev libva-dev libfontconfig1-dev \
-            libgbm-dev libxcb1-dev libglib2.0-dev libpango1.0-dev libgdk-pixbuf-2.0-dev \
-            libgtk-4-dev libpipewire-0.3-dev libudev-dev libegl-dev libwayland-dev \
-            libxkbcommon-dev libwebkitgtk-6.0-dev
+      - uses: ./.github/actions/setup-linux-deps
       # cargo-semver-checks pins the baseline to an exact version, so it needs a
       # published version that still resolves — a crate can be in the index with
       # every version yanked, and then there is nothing to compare against.
