@@ -84,8 +84,11 @@ jobs:
             | jq -Rnc '{example: [inputs]}' > /tmp/matrix.json
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
 
-      - name: Install system dependencies
-        run: ./.github/scripts/install-e2e-deps.sh
+      - uses: ./.github/actions/setup-linux-deps
+        with:
+          gpu: "true"
+          runtime-fonts: "true"
+          extra: e2e
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -149,8 +152,11 @@ jobs:
       - name: Prepare a waterui checkout carrying this backend
         run: ./.github/scripts/setup-e2e.sh
 
-      - name: Install system dependencies
-        run: ./.github/scripts/install-e2e-deps.sh
+      - uses: ./.github/actions/setup-linux-deps
+        with:
+          gpu: "true"
+          runtime-fonts: "true"
+          extra: e2e
 
       - uses: dtolnay/rust-toolchain@stable
 
