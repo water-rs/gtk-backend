@@ -606,7 +606,6 @@ mod tests {
     use waterui_layout::stack::VStackLayout;
 
     use super::*;
-    use crate::component::GtkComponent;
     use crate::layout::proposal::{
         deliver_proposal, forward_box_content_slot, forward_proposals_to_child, query_axis,
         query_priority, reoffer_proposal, row_offer, set_layout_priority, set_scroll_axes,
@@ -912,8 +911,7 @@ mod tests {
         init();
         let env = Environment::new();
         let mut renderer = GtkRenderer::new();
-        let widget =
-            Native::new(waterui_layout::spacer::Spacer::new(10.0)).render(&env, &mut renderer);
+        let widget = renderer.render(waterui_layout::spacer::Spacer::new(10.0), &env);
 
         let (min_w, nat_w, ..) = widget.measure(gtk4::Orientation::Horizontal, -1);
         assert_eq!((min_w, nat_w), (0, 0));
@@ -942,7 +940,7 @@ mod tests {
         let env = Environment::new();
         let mut renderer = GtkRenderer::new();
         let (handler, dynamic) = waterui_core::dynamic::Dynamic::new();
-        let host = Native::new(dynamic).render(&env, &mut renderer);
+        let host = renderer.render(dynamic, &env);
 
         // Deliver before any content exists: the packet is retained on the host.
         let chosen = ProposalSize::new(Some(64.0), Some(48.0));
@@ -1257,7 +1255,7 @@ mod tests {
         let env = Environment::new();
         let mut renderer = GtkRenderer::new();
         let (handler, dynamic) = waterui_core::dynamic::Dynamic::new();
-        let host = Native::new(dynamic).render(&env, &mut renderer);
+        let host = renderer.render(dynamic, &env);
 
         let subview = GtkSubView::new(host, StretchAxis::None);
         handler.set(waterui_layout::stack::vstack((

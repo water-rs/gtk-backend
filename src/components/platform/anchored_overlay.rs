@@ -20,12 +20,12 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{Orientation, Popover, PositionType, Widget};
 use nami::Signal;
-use waterui::metadata::anchored_overlay::{
-    AnchorEdge, AnchorPlacement, AnchoredOverlay, Dismissal,
-};
+use waterui_backend_core::ChildView;
 use waterui_backend_core::overlay::{PhysicalEdge, logical_edge, place_anchored_overlay};
-use waterui_core::layout::{Point, Rect, Size, layout_direction};
+use waterui_controls::anchored_overlay::{AnchorEdge, AnchorPlacement, AnchoredOverlay, Dismissal};
+use waterui_core::layout::{Point, Rect, Size};
 use waterui_core::{Binding, Environment, Metadata};
+use waterui_layout::layout_direction;
 
 use crate::renderer::GtkRenderer;
 use crate::util::{store_watcher_guard, subscribe_then_get};
@@ -40,12 +40,12 @@ fn px(extent: i32) -> f32 {
 
 /// Renders `Metadata<AnchoredOverlay>`: the anchor view plus a `GtkPopover`
 /// that presents the overlay content while `is_presented` holds.
-pub(crate) fn render_anchored_overlay(
+pub(crate) fn render_anchored_overlay<S: ChildView<GtkRenderer>, C: ChildView<GtkRenderer>>(
     renderer: &mut GtkRenderer,
-    metadata: Metadata<AnchoredOverlay>,
+    metadata: Metadata<AnchoredOverlay<S>, C>,
     env: &Environment,
 ) -> Widget {
-    let anchor = renderer.render_any(metadata.content, env);
+    let anchor = renderer.render_child(metadata.content, env);
     anchor.set_can_target(true);
 
     let AnchoredOverlay {
@@ -55,7 +55,7 @@ pub(crate) fn render_anchored_overlay(
         dismissal,
         placed_edge,
     } = metadata.value;
-    let overlay = renderer.render_any(content, env);
+    let overlay = renderer.render_child(content.build(), env);
 
     let popover_state: Rc<RefCell<Option<Popover>>> = Rc::new(RefCell::new(None));
 

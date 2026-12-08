@@ -54,8 +54,8 @@ pub fn bez_path(commands: &[PathCommand], width: f64, height: f64) -> BezPath {
                 let arc = Arc::new(
                     point(cx, cy),
                     radii,
-                    f64::from(start),
-                    f64::from(sweep),
+                    f64::from(start.to_radians()),
+                    f64::from(sweep.to_radians()),
                     0.0,
                 );
                 append_arc(&mut path, &arc);
@@ -88,7 +88,7 @@ mod tests {
     use core::f32::consts::{FRAC_PI_2, PI, TAU};
 
     use kurbo::{PathEl, Point, Shape};
-    use waterui_shape::PathCommand;
+    use waterui_shape::{Angle, PathCommand};
 
     use super::bez_path;
 
@@ -125,8 +125,8 @@ mod tests {
                 cy: 0.5,
                 rx: 0.5,
                 ry: 0.5,
-                start: 0.0,
-                sweep: TAU,
+                start: Angle::radians(0.0),
+                sweep: Angle::radians(TAU),
             }],
             100.0,
             100.0,
@@ -159,16 +159,16 @@ mod tests {
                     cy: 0.5,
                     rx: 0.5,
                     ry: 0.5,
-                    start: -FRAC_PI_2,
-                    sweep: PI,
+                    start: Angle::radians(-FRAC_PI_2),
+                    sweep: Angle::radians(PI),
                 },
                 PathCommand::Arc {
                     cx: 0.5,
                     cy: 0.5,
                     rx: 0.5,
                     ry: 0.5,
-                    start: FRAC_PI_2,
-                    sweep: PI,
+                    start: Angle::radians(FRAC_PI_2),
+                    sweep: Angle::radians(PI),
                 },
                 PathCommand::Close,
             ],

@@ -2,10 +2,9 @@
 
 use gtk4::Widget;
 use gtk4::prelude::*;
-use waterui_core::{Environment, Native};
+use waterui_core::Environment;
 use waterui_graphics::color::{Color, WorkingColor};
 
-use crate::component::GtkComponent;
 use crate::renderer::GtkRenderer;
 use crate::util::{ScopedCss, resolved_color_to_css_rgba, store_watcher_guard, subscribe_then_get};
 
@@ -29,19 +28,18 @@ fn apply_color(css: &ScopedCss, resolved: WorkingColor) {
     ));
 }
 
-impl GtkComponent for Native<Color> {
-    fn render(self, env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        let resolved = self.into_inner().resolve(env);
-        let (widget, css) = color_widget();
-        let (initial, guard) = subscribe_then_get(&resolved, {
+/// Renders a `WaterUI` `Color` as a styled GTK4 box.
+pub(crate) fn render_color(color: Color, env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
+    let resolved = color.resolve(env);
+    let (widget, css) = color_widget();
+    let (initial, guard) = subscribe_then_get(&resolved, {
+        let css = css.clone();
+        move |context| {
             let css = css.clone();
-            move |context| {
-                let css = css.clone();
-                glib::idle_add_local_once(move || apply_color(&css, context.into_value()));
-            }
-        });
-        apply_color(&css, initial);
-        store_watcher_guard(&widget, Box::new(guard));
-        widget.upcast()
-    }
+            glib::idle_add_local_once(move || apply_color(&css, context.into_value()));
+        }
+    });
+    apply_color(&css, initial);
+    store_watcher_guard(&widget, Box::new(guard));
+    widget.upcast()
 }

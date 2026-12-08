@@ -178,4 +178,16 @@ impl WuiShadow {
         self.imp().color.set(color);
         self.queue_draw();
     }
+
+    /// Updates the shadow offset and redraws.
+    pub fn set_offset(&self, offset_x: f32, offset_y: f32) {
+        self.imp().offset.set((offset_x, offset_y));
+        self.queue_draw();
+    }
+
+    /// Updates the shadow blur radius and redraws.
+    pub fn set_blur(&self, radius: f32) {
+        self.imp().blur.set(radius);
+        self.queue_draw();
+    }
 }

@@ -2,12 +2,11 @@
 
 use gtk4::Widget;
 use gtk4::prelude::*;
+use waterui_core::Environment;
 use waterui_core::layout::{Size, StretchAxis, ViewDimensions};
-use waterui_core::{Environment, Native};
 use waterui_layout::spacer::Spacer;
 use waterui_layout::stack::Axis;
 
-use crate::component::GtkComponent;
 use crate::components::fixed_container_widget::WuiFixedContainer;
 use crate::layout::proposal::{install_measure_provider, note_reported_axis, set_layout_priority};
 use crate::renderer::GtkRenderer;
@@ -40,31 +39,32 @@ fn spacer_size(widget: &Widget, min_length: f32) -> Size {
     Size::zero()
 }
 
-impl GtkComponent for Native<Spacer> {
-    /// Renders a `WaterUI` Spacer as an empty drawing area.
-    ///
-    /// A spacer draws nothing; the widget only carries the measure answers
-    /// the layout protocol asks for. The minimum length is answered on the
-    /// hosting stack's main axis whatever the proposal — the floor the stack
-    /// keeps under compression before it hands the spacer any surplus — and
-    /// every other axis and non-stack host answers zero. `Spacer` reports
-    /// the lowest default priority so a stack squeezes it before touching
-    /// real content; an explicit `Metadata<LayoutPriority>` renders after
-    /// this and overrides it. The stretch claim is the view's declared
-    /// [`StretchAxis::MainAxis`], recorded on the widget at render time.
-    fn render(self, _env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        let spacer = self.into_inner();
-        let min_length = spacer.min_length();
+/// Renders a `WaterUI` Spacer as an empty drawing area.
+///
+/// A spacer draws nothing; the widget only carries the measure answers
+/// the layout protocol asks for. The minimum length is answered on the
+/// hosting stack's main axis whatever the proposal — the floor the stack
+/// keeps under compression before it hands the spacer any surplus — and
+/// every other axis and non-stack host answers zero. `Spacer` reports
+/// the lowest default priority so a stack squeezes it before touching
+/// real content; an explicit `Metadata<LayoutPriority>` renders after
+/// this and overrides it. The stretch claim is the view's declared
+/// [`StretchAxis::MainAxis`], recorded on the widget at render time.
+pub(crate) fn render_spacer(
+    spacer: Spacer,
+    _env: &Environment,
+    _renderer: &mut GtkRenderer,
+) -> Widget {
+    let min_length = spacer.min_length();
 
-        let widget = gtk4::DrawingArea::new();
-        install_measure_provider(
-            widget.upcast_ref(),
-            move |widget, _proposal, _reported, _memo| {
-                Some(ViewDimensions::new(spacer_size(widget, min_length)))
-            },
-        );
-        note_reported_axis(widget.upcast_ref(), StretchAxis::MainAxis);
-        set_layout_priority(widget.upcast_ref(), Spacer::DEFAULT_LAYOUT_PRIORITY);
-        widget.upcast()
-    }
+    let widget = gtk4::DrawingArea::new();
+    install_measure_provider(
+        widget.upcast_ref(),
+        move |widget, _proposal, _reported, _memo| {
+            Some(ViewDimensions::new(spacer_size(widget, min_length)))
+        },
+    );
+    note_reported_axis(widget.upcast_ref(), StretchAxis::MainAxis);
+    set_layout_priority(widget.upcast_ref(), Spacer::DEFAULT_LAYOUT_PRIORITY);
+    widget.upcast()
 }

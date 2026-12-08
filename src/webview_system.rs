@@ -16,11 +16,11 @@ use std::rc::Rc;
 
 use gtk4::Widget;
 use gtk4::prelude::*;
-use waterui_core::{Computed, Environment, Signal, Str};
+use waterui_core::{Computed, Signal, Str};
 use waterui_webview::{
-    BackendEvent, Cookie, CustomWebViewController, ScriptInjectionTime, Url, WatcherGuard,
-    WatcherSet, WebViewConfig, WebViewController, WebViewError, WebViewEvent, WebViewHandle,
-    bridge,
+    BackendEvent, Cookie, DocumentScripts, OriginPolicy, ScriptInjectionTime, Url, UserScript,
+    WatcherGuard, WatcherSet, WebViewConfig, WebViewController, WebViewError, WebViewEvent,
+    WebViewHandle, WebViewOpenError, bridge,
 };
 
 type JsHandler = Rc<waterui_webview::ScriptMessageHandler>;
@@ -72,34 +72,22 @@ struct SharedState {
     redirects_enabled: RefCell<Computed<bool>>,
     handler_callbacks: RefCell<HashMap<String, JsHandler>>,
     /// Which documents may reach the bridge; checked on every message.
-    bridge_origins: RefCell<Option<waterui_webview::OriginPolicy>>,
+    bridge_origins: OriginPolicy,
 }
 
 impl SharedState {
-    fn emit(&self, event: impl Into<BackendEvent>) {
-        self.watchers.emit(&event.into());
-    }
-}
-
-impl Default for SharedState {
-    fn default() -> Self {
+    fn new(bridge_origins: OriginPolicy) -> Self {
         Self {
             watchers: WatcherSet::new(),
             redirects_enabled: RefCell::new(Computed::new(true)),
             handler_callbacks: RefCell::new(HashMap::new()),
-            bridge_origins: RefCell::new(None),
+            bridge_origins,
         }
     }
-}
 
-/// One script injected through [`WebViewHandle::inject_script`], kept with the
-/// key it was injected under so re-injecting replaces it in place instead of
-/// stacking another, staler copy behind it.
-#[derive(Debug, Clone)]
-struct InjectedScript {
-    key: String,
-    source: String,
-    time: ScriptInjectionTime,
+    fn emit(&self, event: impl Into<BackendEvent>) {
+        self.watchers.emit(&event.into());
+    }
 }
 
 #[cfg(all(
@@ -1333,22 +1321,43 @@ mod webkitgtk {
     }
 }
 
-/// Installs the system `WebKitGTK` controller unless one is already present.
-pub fn ensure_webview_controller(env: &mut Environment) {
-    if env.get::<WebViewController>().is_some() {
-        return;
-    }
-    env.insert(WebViewController::new(GtkWebViewController));
-}
-
-/// The `WebKitGTK`-backed web view controller this backend installs into the
-/// environment; bridges [`CustomWebViewController`] onto the platform engine.
+/// The `WebKitGTK`-backed web view controller this backend exposes through
+/// `NativeBackend::WebViewController`.
 #[derive(Debug, Default, Clone)]
 pub struct GtkWebViewController;
 
-impl CustomWebViewController for GtkWebViewController {
-    fn open(&self, config: WebViewConfig) -> impl WebViewHandle {
-        GtkWebViewHandle::new(config)
+impl WebViewController for GtkWebViewController {
+    type Handle = GtkWebViewHandle;
+
+    fn open(&self, config: WebViewConfig) -> Result<Self::Handle, WebViewOpenError> {
+        Ok(GtkWebViewHandle::new(config))
+    }
+
+    fn asset_origin(&self) -> Option<Url> {
+        #[cfg(all(
+            feature = "webkitgtk",
+            gtk_webkitgtk_link_available,
+            unix,
+            not(target_os = "macos")
+        ))]
+        {
+            Some(
+                waterui_webview::assets::ASSET_ORIGIN
+                    .parse()
+                    .unwrap_or_else(|error| {
+                        panic!("the shared asset origin must always parse: {error}")
+                    }),
+            )
+        }
+        #[cfg(not(all(
+            feature = "webkitgtk",
+            gtk_webkitgtk_link_available,
+            unix,
+            not(target_os = "macos")
+        )))]
+        {
+            None
+        }
     }
 }
 
@@ -1362,7 +1371,7 @@ struct NativeState {
     ptr: std::ptr::NonNull<webkitgtk::WebKitWebView>,
     manager: std::ptr::NonNull<webkitgtk::WebKitUserContentManager>,
     cookie_manager: std::ptr::NonNull<webkitgtk::WebKitCookieManager>,
-    custom_scripts: RefCell<Vec<InjectedScript>>,
+    document_scripts: RefCell<DocumentScripts>,
     handler_signal_ids: RefCell<HashMap<String, std::os::raw::c_ulong>>,
 }
 
@@ -1382,13 +1391,11 @@ impl Drop for NativeState {
     }
 }
 
+/// Handle to a `WebKitGTK`-backed web view widget.
 #[derive(Clone)]
-pub(crate) struct GtkWebViewHandle {
+pub struct GtkWebViewHandle {
     widget: Widget,
     shared: Rc<SharedState>,
-    /// Whether the view was opened with an asset server — what decides the
-    /// origin [`WebViewHandle::asset_origin`] reports.
-    has_asset_server: bool,
     #[cfg(all(
         feature = "webkitgtk",
         gtk_webkitgtk_link_available,
@@ -1424,21 +1431,22 @@ impl GtkWebViewHandle {
             not(target_os = "macos")
         ))]
         {
-            let has_asset_server = config.asset_server.is_some();
-            let shared = Rc::new(SharedState::default());
-            let parts = webkitgtk::create_webview(config.asset_server);
+            let document_scripts = DocumentScripts::new(&config);
+            let (asset_server, bridge_origins, _navigation_policy, _scripts, _state) =
+                config.into_parts();
+            let shared = Rc::new(SharedState::new(bridge_origins));
+            let parts = webkitgtk::create_webview(asset_server);
             let native = Rc::new(NativeState {
                 ptr: parts.ptr,
                 manager: parts.manager,
                 cookie_manager: parts.cookie_manager,
-                custom_scripts: RefCell::new(Vec::new()),
+                document_scripts: RefCell::new(document_scripts),
                 handler_signal_ids: RefCell::new(HashMap::new()),
             });
 
             let this = Self {
                 widget: parts.widget,
                 shared,
-                has_asset_server,
                 native,
             };
             this.install_observers();
@@ -1758,9 +1766,13 @@ impl GtkWebViewHandle {
             waterui_webview::DOCUMENT_START_SCRIPT,
             ScriptInjectionTime::DocumentStart,
         );
-        let custom = self.native.custom_scripts.borrow().clone();
-        for script in custom {
-            webkitgtk::add_user_script(self.native.manager, &script.source, script.time);
+        let scripts = self.native.document_scripts.borrow();
+        for script in scripts.iter() {
+            webkitgtk::add_user_script(
+                self.native.manager,
+                script.source().as_str(),
+                script.time(),
+            );
         }
     }
 
@@ -1918,22 +1930,14 @@ impl WebViewHandle for GtkWebViewHandle {
             not(target_os = "macos")
         ))]
         {
-            let injected = InjectedScript {
-                key: key.to_owned(),
-                source: script.to_owned(),
-                time,
-            };
-            {
-                let mut scripts = self.native.custom_scripts.borrow_mut();
-                // Replacing in place keeps the injection order stable, which the
-                // mirrored-state seed depends on: it is re-rendered and replaced
-                // before every navigation, and a seed that moved behind a later
-                // script would define stale values over fresh ones.
-                match scripts.iter_mut().find(|existing| existing.key == key) {
-                    Some(existing) => *existing = injected,
-                    None => scripts.push(injected),
-                }
-            }
+            self.native
+                .document_scripts
+                .borrow_mut()
+                .inject(UserScript::new(
+                    Str::from(key.to_owned()),
+                    Str::from(script.to_owned()),
+                    time,
+                ));
             self.rebuild_user_scripts();
         }
         #[cfg(not(all(
@@ -2035,13 +2039,6 @@ impl WebViewHandle for GtkWebViewHandle {
             let _ = (name, handler);
             panic!("{WEBKIT_FEATURE_MSG}");
         }
-    }
-
-    fn set_bridge_origins(&self, policy: waterui_webview::OriginPolicy) {
-        // Stored for the authentication check on every incoming bridge
-        // message; it does not gate script injection — see
-        // `rebuild_user_scripts`.
-        self.shared.bridge_origins.replace(Some(policy));
     }
 
     fn remove_handler(&self, name: &str) {
@@ -2174,20 +2171,6 @@ impl WebViewHandle for GtkWebViewHandle {
             not(target_os = "macos")
         )))]
         panic!("{WEBKIT_FEATURE_MSG}");
-    }
-
-    /// The origin this view serves bundled assets under:
-    /// `waterui://localhost` when it was opened with an
-    /// [`AssetServer`](waterui_webview::assets::AssetServer), `None`
-    /// otherwise — the same answer every WebKit-family engine gives.
-    fn asset_origin(&self) -> Option<Url> {
-        self.has_asset_server.then(|| {
-            waterui_webview::assets::ASSET_ORIGIN
-                .parse()
-                .unwrap_or_else(|error| {
-                    panic!("the shared asset origin must always parse: {error}")
-                })
-        })
     }
 
     fn set_cookie(&self, cookie: Cookie<'static>) {
@@ -2803,16 +2786,13 @@ unsafe extern "C" fn on_script_message_received(
     not(target_os = "macos")
 ))]
 fn document_may_use_bridge(shared: &SharedState, view: &Widget) -> bool {
-    let Some(policy) = shared.bridge_origins.borrow().clone() else {
-        return false;
-    };
     let uri = webkitgtk::current_uri(webview_ptr(view));
     let Some(origin) = webkitgtk::security_origin(&uri) else {
         // An opaque origin — `about:blank`, `data:`, a sandboxed document — cannot
         // be authenticated, so it reaches nothing.
         return false;
     };
-    policy.allows_origin(&origin)
+    shared.bridge_origins.allows_origin(&origin)
 }
 
 #[cfg(all(

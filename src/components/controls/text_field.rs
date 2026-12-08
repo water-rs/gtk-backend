@@ -6,125 +6,125 @@ use std::rc::Rc;
 use gtk4::Widget;
 use gtk4::prelude::*;
 use nami::{Signal, SignalExt};
+use waterui_backend_core::ChildView;
 use waterui_controls::menu::ResolvedMenuItem;
-use waterui_controls::text_field::ResolvedTextFieldConfig;
-use waterui_core::{Environment, Native};
+use waterui_controls::text_field::TextFieldConfig;
+use waterui_core::Environment;
 use waterui_text::styled::StyledStr;
 
-use crate::component::GtkComponent;
 use crate::components::menu::rebuild_menu_popover;
 use crate::menu_shortcuts::arm_while_open;
 use crate::renderer::{GtkRenderer, mark_focus_anchor};
 use crate::util::store_watcher_guards;
 
-impl GtkComponent for Native<ResolvedTextFieldConfig> {
-    /// Renders a `WaterUI` `TextField` component as a GTK4 Entry.
-    ///
-    /// This creates a two-way binding:
-    /// - Entry text changes update the `Binding<StyledStr>` as plain text
-    /// - `Binding<StyledStr>` changes update the entry text from plain representation
-    fn render(self, env: &Environment, renderer: &mut GtkRenderer) -> Widget {
-        let config = self.into_inner();
+/// Renders a `WaterUI` `TextField` component as a GTK4 Entry.
+///
+/// This creates a two-way binding:
+/// - Entry text changes update the `Binding<StyledStr>` as plain text
+/// - `Binding<StyledStr>` changes update the entry text from plain representation
+pub(crate) fn render_text_field<C: ChildView<GtkRenderer>>(
+    config: TextFieldConfig<C>,
+    env: &Environment,
+    renderer: &mut GtkRenderer,
+) -> Widget {
+    // Create container for label + entry
+    let container = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
 
-        // Create container for label + entry
-        let container = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+    // Render the label
+    let label_widget = renderer.render_child(config.label().build(), env);
+    container.append(&label_widget);
 
-        // Render the label
-        let label_widget = renderer.render(config.label, env);
-        container.append(&label_widget);
+    // Create the entry
+    let entry = gtk4::Entry::new();
+    entry.set_hexpand(true);
+    mark_focus_anchor(&entry);
 
-        // Create the entry
-        let entry = gtk4::Entry::new();
-        entry.set_hexpand(true);
-        mark_focus_anchor(&entry);
+    let selection_menu = config.selection_menu().clone();
+    let binding = config.value().clone();
+    let prompt = config.prompt().content().clone();
+    let on_submit = config.on_submit().cloned();
 
-        let selection_menu = config.selection_menu;
-        let binding = config.value;
-        let prompt = config.prompt.content;
+    // Set placeholder text
+    let prompt_text = prompt.snapshot().to_plain();
+    entry.set_placeholder_text(Some(&prompt_text));
 
-        // Set placeholder text
-        let prompt_text = prompt.snapshot().to_plain();
-        entry.set_placeholder_text(Some(&prompt_text));
+    // Set initial value
+    entry.set_text(binding.snapshot().to_plain().as_str());
 
-        // Set initial value
-        entry.set_text(binding.snapshot().to_plain().as_str());
-
-        // Watch for binding changes -> update entry
-        // Clone before .computed() since it consumes self
-        let value_guard = binding.computed().watch({
+    // Watch for binding changes -> update entry
+    let value_guard = binding.computed().watch({
+        let entry = entry.clone();
+        move |ctx| {
+            let value = ctx.into_value().to_plain().to_string();
             let entry = entry.clone();
-            move |ctx| {
-                let value = ctx.into_value().to_plain().to_string();
-                let entry = entry.clone();
-                glib::idle_add_local_once(move || {
-                    if entry.text().as_str() != value {
-                        entry.set_text(&value);
-                    }
-                });
-            }
-        });
-
-        let prompt_guard = prompt.watch({
-            let entry = entry.clone();
-            move |ctx| {
-                let prompt_text = ctx.into_value().to_plain().to_string();
-                let entry = entry.clone();
-                glib::idle_add_local_once(move || {
-                    entry.set_placeholder_text(Some(&prompt_text));
-                });
-            }
-        });
-
-        let selection_items = Rc::new(RefCell::new(selection_menu.snapshot()));
-        let selection_guard = selection_menu.watch({
-            let selection_items = selection_items.clone();
-            move |ctx| {
-                *selection_items.borrow_mut() = ctx.into_value();
-            }
-        });
-        install_selection_menu(&entry, env.clone(), selection_items);
-
-        // Watch for entry changes -> update binding
-        entry.connect_changed(move |entry| {
-            let text = entry.text().to_string();
-            let current = binding.snapshot();
-            assert!(
-                current.is_plain(),
-                "GTK TextField cannot edit non-plain StyledStr yet; rich text editing backend support is pending"
-            );
-            let current_plain = current.to_plain();
-            if current_plain.as_str() != text {
-                binding.set(StyledStr::plain(text));
-            }
-        });
-
-        // GtkEntry emits `activate` on Return; run `on_submit` when one is
-        // installed. With no `on_submit` the activation is GTK's platform
-        // default for a Return nothing handles.
-        if let Some(on_submit) = config.on_submit {
-            let env = env.clone();
-            entry.connect_activate(move |_| {
-                on_submit.call(&env);
+            glib::idle_add_local_once(move || {
+                if entry.text().as_str() != value {
+                    entry.set_text(&value);
+                }
             });
         }
+    });
 
-        container.append(&entry);
+    let prompt_guard = prompt.watch({
+        let entry = entry.clone();
+        move |ctx| {
+            let prompt_text = ctx.into_value().to_plain().to_string();
+            let entry = entry.clone();
+            glib::idle_add_local_once(move || {
+                entry.set_placeholder_text(Some(&prompt_text));
+            });
+        }
+    });
 
-        // Store watcher guards
-        store_watcher_guards(&container, vec![value_guard, prompt_guard, selection_guard]);
+    let selection_items = Rc::new(RefCell::new(selection_menu.snapshot()));
+    let selection_guard = selection_menu.watch({
+        let selection_items = selection_items.clone();
+        move |ctx| {
+            *selection_items.borrow_mut() = ctx.into_value();
+        }
+    });
+    install_selection_menu(&entry, env.clone(), selection_items);
 
-        container.upcast()
+    // Watch for entry changes -> update binding
+    entry.connect_changed(move |entry| {
+        let text = entry.text().to_string();
+        let current = binding.snapshot();
+        assert!(
+            current.is_plain(),
+            "GTK TextField cannot edit non-plain StyledStr yet; rich text editing backend support is pending"
+        );
+        let current_plain = current.to_plain();
+        if current_plain.as_str() != text {
+            binding.set(StyledStr::plain(text));
+        }
+    });
+
+    // GtkEntry emits `activate` on Return; run `on_submit` when one is
+    // installed. With no `on_submit` the activation is GTK's platform
+    // default for a Return nothing handles.
+    if let Some(on_submit) = on_submit {
+        let env = env.clone();
+        entry.connect_activate(move |_| {
+            on_submit.run(&env);
+        });
     }
+
+    container.append(&entry);
+
+    // Store watcher guards
+    store_watcher_guards(&container, vec![value_guard, prompt_guard, selection_guard]);
+
+    container.upcast()
 }
 
 #[allow(
     clippy::cast_possible_truncation,
     reason = "widget-model indices are bounded by the collection length"
 )]
-fn install_selection_menu(
+fn install_selection_menu<S: 'static>(
     entry: &gtk4::Entry,
     env: Environment,
-    selection_items: Rc<RefCell<Vec<ResolvedMenuItem>>>,
+    selection_items: Rc<RefCell<Vec<ResolvedMenuItem<S>>>>,
 ) {
     let popover_state: Rc<RefCell<Option<gtk4::Popover>>> = Rc::new(RefCell::new(None));
 

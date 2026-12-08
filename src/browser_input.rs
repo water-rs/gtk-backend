@@ -2,7 +2,7 @@
 //!
 //! A GPU view that draws its own interactive content — an embedded browser
 //! page, a terminal, an editor — reports
-//! [`wants_input_events`](waterui_graphics::gpu::GpuContentView::wants_input_events),
+//! [`wants_input_events`](waterui_graphics::backend::GpuContentLeaf::wants_input_events),
 //! and GTK's whole job is then to say what happened in that vocabulary: nothing
 //! here knows what a Chromium wheel notch is worth or how `WPEPlatform` packs a
 //! modifier word, and adding another such view adds no translation code at all.

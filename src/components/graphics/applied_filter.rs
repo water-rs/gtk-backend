@@ -10,7 +10,7 @@
 //! `gdk_surface_create_gl_context` — a context in GTK's render-context share
 //! group — and handed to the compositor as a `GdkGLTexture`.
 //!
-//! Context currency follows the same discipline as the `GpuContentView`
+//! Context currency follows the same discipline as the `GpuContentLeaf`
 //! surface path: every wgpu call happens while the owning `GdkGLContext` is
 //! current, including each poll of the async device request and effect setup
 //! futures.
@@ -30,14 +30,14 @@ use gtk4::graphene;
 use gtk4::gsk;
 use gtk4::prelude::*;
 use gtk4::{Orientation, Widget};
-use waterui_core::{Environment, Native};
-use waterui_graphics::filter_view::{AnyEffect, ErasedEffect, FilteredView, ParamGuards};
-use waterui_graphics::filtrate::{
+use waterui_backend_core::ChildView;
+use waterui_core::Environment;
+use waterui_graphics::backend::filtrate::{
     EffectContext, EffectFrameClock, EffectInput, EffectOutput, ShapeTextures,
 };
+use waterui_graphics::backend::{AnyEffect, ErasedEffect, FilteredView, ParamGuards};
 
 use super::gl_util::{GlProcResolver, make_gl_resolver, texture_format_desc};
-use crate::component::GtkComponent;
 use crate::renderer::GtkRenderer;
 
 #[cfg(not(target_os = "linux"))]
@@ -1066,12 +1066,13 @@ fn build_gl_texture(
     }
 }
 
-impl GtkComponent for Native<FilteredView> {
-    fn render(self, env: &Environment, renderer: &mut GtkRenderer) -> Widget {
-        let view = self.into_inner();
-        let content = renderer.render_any(view.content, env);
-        render_filtered_view(view.effect, view.guards, content)
-    }
+pub(crate) fn render_filtered<C: ChildView<GtkRenderer>>(
+    view: FilteredView<C>,
+    env: &Environment,
+    renderer: &mut GtkRenderer,
+) -> Widget {
+    let content = view.content.realize(renderer, env, ());
+    render_filtered_view(view.effect, view.guards, content)
 }
 
 #[cfg(test)]
@@ -1146,7 +1147,7 @@ mod tests {
         let picture = gtk4::Picture::for_paintable(&solid_texture([255, 0, 0, 255], 64));
         picture.set_content_fit(gtk4::ContentFit::Fill);
         let host = render_filtered_view(
-            AnyEffect::filter(filtrate::filters::Invert),
+            AnyEffect::filter(waterui_graphics::backend::filtrate::filters::Invert),
             ParamGuards::default(),
             picture.clone().upcast(),
         );

@@ -6,17 +6,18 @@ use std::rc::Rc;
 use gtk4::Widget;
 use gtk4::prelude::*;
 use nami::{Signal, SignalExt};
+use waterui_backend_core::{Child, ChildView};
+use waterui_controls::SlotBuilder;
 use waterui_controls::text_field::TextField;
-use waterui_core::handler::AnyViewBuilder;
+use waterui_core::Environment;
 use waterui_core::id::Id;
-use waterui_core::{AnyView, Environment};
 use waterui_navigation::{
-    AnyNavigationTransition, Bar, CustomNavigationController, NativeNavigationTransition,
-    NavigationController, NavigationSplitLayout, NavigationStack, NavigationToolbarPlacement,
-    NavigationTransaction, NavigationView, navigation_back_label, resolve_navigation_root,
+    AnyNavigationTransition, Bar, BarColor, CustomNavigationController, NativeNavigationTransition,
+    NavigationController, NavigationSplitLayout, NavigationSplitStyle, NavigationStackLayout,
+    NavigationToolbarPlacement, NavigationTransaction, ResolvedNavigationToolbar,
+    ResolvedNavigationView, navigation_back_label,
 };
 
-use crate::component::GtkComponent;
 use crate::components::nav::enforce_single_line_labels;
 use crate::renderer::GtkRenderer;
 use crate::util::{ScopedCss, resolved_color_to_css_rgba, store_watcher_guards};
@@ -36,16 +37,18 @@ fn render_search_widget(
     env: &Environment,
     search: &waterui_navigation::NavigationSearch,
 ) -> gtk4::Widget {
-    renderer
-        .render(
-            // A search field shows only its placeholder, so the prompt doubles
-            // as the accessible name and the visible label is suppressed.
-            TextField::new(search.prompt.clone(), &search.text)
-                .hide_label()
-                .prompt(search.prompt.clone()),
-            env,
-        )
-        .upcast()
+    let prompt = search
+        .prompt()
+        .cloned()
+        .unwrap_or_else(|| waterui_text::Text::from("Search"));
+    renderer.render(
+        // A search field shows only its placeholder, so the prompt doubles
+        // as the accessible name and the visible label is suppressed.
+        TextField::new(prompt.clone(), search.text())
+            .hide_label()
+            .prompt(prompt),
+        env,
+    )
 }
 
 struct RenderedNavigationBar {
@@ -62,15 +65,32 @@ fn optional_box_widget(container: gtk4::Box) -> Option<gtk4::Widget> {
     container.first_child().map(|_| container.upcast())
 }
 
-fn render_navigation_bar(
-    bar: Bar,
+fn resolve_bar_color(
+    color: &BarColor,
+    env: &Environment,
+) -> nami::Computed<waterui_graphics::color::WorkingColor> {
+    match color {
+        BarColor::Resolved(resolved) => resolved.clone(),
+        BarColor::Unresolved(unresolved) => {
+            let env = env.clone();
+            unresolved
+                .map(move |color| color.resolve(&env).snapshot())
+                .computed()
+        }
+    }
+}
+
+fn render_navigation_bar<C: ChildView<GtkRenderer>>(
+    mut bar: Bar<ResolvedNavigationToolbar<C>>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> RenderedNavigationBar {
     let title_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-    title_box.append(&renderer.render_any(bar.title, env));
-    if !bar.subtitle.is::<()>() {
-        title_box.append(&renderer.render_any(bar.subtitle, env));
+    if let Some(title) = bar.title {
+        title_box.append(&renderer.render(title, env));
+    }
+    if let Some(subtitle) = bar.subtitle {
+        title_box.append(&renderer.render(subtitle, env));
     }
     enforce_single_line_labels(title_box.upcast_ref(), gtk4::pango::EllipsizeMode::End);
 
@@ -79,19 +99,18 @@ fn render_navigation_bar(
     let trailing = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     let bottom = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     bottom.set_halign(gtk4::Align::Center);
-    for item in bar.toolbar.items {
-        let widget = renderer.render_any(item.content, env);
-        match item.placement {
+    for item in bar.toolbar.take_items() {
+        let (placement, content, _title, _icon, _disabled, _visible, item_env) = item.into_parts();
+        let effective_env = item_env.as_ref().unwrap_or(env);
+        let widget = renderer.render_child(content, effective_env);
+        match placement {
             NavigationToolbarPlacement::Principal => principal.append(&widget),
             NavigationToolbarPlacement::Cancellation
             | NavigationToolbarPlacement::TopBarLeading => leading.append(&widget),
             NavigationToolbarPlacement::BottomBar | NavigationToolbarPlacement::Status => {
                 bottom.append(&widget);
             }
-            NavigationToolbarPlacement::PrimaryAction
-            | NavigationToolbarPlacement::SecondaryAction
-            | NavigationToolbarPlacement::Confirmation
-            | NavigationToolbarPlacement::TopBarTrailing => trailing.append(&widget),
+            _ => trailing.append(&widget),
         }
     }
     let title = if principal.first_child().is_some() {
@@ -111,98 +130,102 @@ fn render_navigation_bar(
         color: bar
             .color
             .as_ref()
-            .map(|color| color.expect_resolved().clone()),
+            .map(|color| resolve_bar_color(color, env)),
         hidden: bar.hidden,
     }
 }
 
-impl GtkComponent for NavigationView {
-    fn render(self, env: &Environment, renderer: &mut GtkRenderer) -> Widget {
-        if env.get::<NavigationController>().is_some() {
-            let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-            container.set_hexpand(true);
-            container.set_vexpand(true);
-            let content_widget = renderer.render_any(self.content, env);
-            container.append(&content_widget);
-            return container.upcast();
-        }
-
+/// Renders a `ResolvedNavigationView`.
+pub(crate) fn render_navigation_view<C: ChildView<GtkRenderer>>(
+    nav: ResolvedNavigationView<C>,
+    env: &Environment,
+    renderer: &mut GtkRenderer,
+) -> Widget {
+    let (content, meta) = nav.split_content();
+    if env.get::<NavigationController>().is_some() {
         let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         container.set_hexpand(true);
         container.set_vexpand(true);
-
-        let header_bar = gtk4::HeaderBar::new();
-        let scoped_css = ScopedCss::attach(
-            &header_bar,
-            "waterui-navigation-headerbar",
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-
-        let leading_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let trailing_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        header_bar.pack_start(&leading_box);
-        header_bar.pack_end(&trailing_box);
-
-        let bar = render_navigation_bar(self.bar, env, renderer);
-        header_bar.set_title_widget(Some(&bar.title));
-        if let Some(leading) = &bar.leading {
-            leading_box.append(leading);
-        }
-        if let Some(trailing) = &bar.trailing {
-            trailing_box.append(trailing);
-        }
-
-        let hidden_guard = bar.hidden.watch({
-            let header_bar = header_bar.clone();
-            move |ctx: nami::watcher::Context<bool>| {
-                let hidden = ctx.into_value();
-                let header_bar = header_bar.clone();
-                glib::idle_add_local_once(move || {
-                    header_bar.set_visible(!hidden);
-                });
-            }
-        });
-
-        let scoped_css_for_color = scoped_css.clone();
-        let color_guard = bar.color.as_ref().map(|color| {
-            color.watch(
-                move |ctx: nami::watcher::Context<waterui_graphics::color::WorkingColor>| {
-                    let declarations = css_for_header_bar_color(ctx.into_value());
-                    let scoped_css = scoped_css_for_color.clone();
-                    glib::idle_add_local_once(move || {
-                        scoped_css.set_declarations(&declarations);
-                    });
-                },
-            )
-        });
-
-        if bar.hidden.snapshot() {
-            header_bar.set_visible(false);
-        }
-        if let Some(color) = &bar.color {
-            scoped_css.set_declarations(&css_for_header_bar_color(color.snapshot()));
-        }
-
-        container.append(&header_bar);
-        if let Some(search_widget) = bar.search {
-            search_widget.set_margin_top(6);
-            search_widget.set_margin_bottom(6);
-            search_widget.set_margin_start(12);
-            search_widget.set_margin_end(12);
-            container.append(&search_widget);
-        }
-
-        let content_widget = renderer.render_any(self.content, env);
+        let content_widget = renderer.render_child(content, env);
         container.append(&content_widget);
-        if let Some(bottom) = bar.bottom {
-            container.append(&bottom);
-        }
-
-        let mut guards = vec![hidden_guard];
-        guards.extend(color_guard);
-        store_watcher_guards(&container, guards);
-        container.upcast()
+        return container.upcast();
     }
+
+    let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    container.set_hexpand(true);
+    container.set_vexpand(true);
+
+    let header_bar = gtk4::HeaderBar::new();
+    let scoped_css = ScopedCss::attach(
+        &header_bar,
+        "waterui-navigation-headerbar",
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+
+    let leading_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let trailing_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    header_bar.pack_start(&leading_box);
+    header_bar.pack_end(&trailing_box);
+
+    let bar = render_navigation_bar(meta.into_bar(), env, renderer);
+    header_bar.set_title_widget(Some(&bar.title));
+    if let Some(leading) = &bar.leading {
+        leading_box.append(leading);
+    }
+    if let Some(trailing) = &bar.trailing {
+        trailing_box.append(trailing);
+    }
+
+    let hidden_guard = bar.hidden.watch({
+        let header_bar = header_bar.clone();
+        move |ctx: nami::watcher::Context<bool>| {
+            let hidden = ctx.into_value();
+            let header_bar = header_bar.clone();
+            glib::idle_add_local_once(move || {
+                header_bar.set_visible(!hidden);
+            });
+        }
+    });
+
+    let scoped_css_for_color = scoped_css.clone();
+    let color_guard = bar.color.as_ref().map(|color| {
+        color.watch(
+            move |ctx: nami::watcher::Context<waterui_graphics::color::WorkingColor>| {
+                let declarations = css_for_header_bar_color(ctx.into_value());
+                let scoped_css = scoped_css_for_color.clone();
+                glib::idle_add_local_once(move || {
+                    scoped_css.set_declarations(&declarations);
+                });
+            },
+        )
+    });
+
+    if bar.hidden.snapshot() {
+        header_bar.set_visible(false);
+    }
+    if let Some(color) = &bar.color {
+        scoped_css.set_declarations(&css_for_header_bar_color(color.snapshot()));
+    }
+
+    container.append(&header_bar);
+    if let Some(search_widget) = bar.search {
+        search_widget.set_margin_top(6);
+        search_widget.set_margin_bottom(6);
+        search_widget.set_margin_start(12);
+        search_widget.set_margin_end(12);
+        container.append(&search_widget);
+    }
+
+    let content_widget = renderer.render_child(content, env);
+    container.append(&content_widget);
+    if let Some(bottom) = bar.bottom {
+        container.append(&bottom);
+    }
+
+    let mut guards = vec![hidden_guard];
+    guards.extend(color_guard);
+    store_watcher_guards(&container, guards);
+    container.upcast()
 }
 
 /// Projects a resolved `WaterUI` transition onto the GTK stack that will run it.
@@ -228,93 +251,96 @@ fn apply_stack_transition(stack: &gtk4::Stack, transition: NativeNavigationTrans
     }
 }
 
-impl GtkComponent for NavigationStack<(), ()> {
-    fn render(self, env: &Environment, renderer: &mut GtkRenderer) -> Widget {
-        let transition = self.transition_style().native();
-        let root = self.into_inner();
+/// Renders a `NavigationStackLayout` as a GTK4 `HeaderBar` + `Stack`.
+pub(crate) fn render_navigation_stack<C: ChildView<GtkRenderer>>(
+    stack: NavigationStackLayout<C>,
+    env: &Environment,
+    renderer: &mut GtkRenderer,
+) -> Widget {
+    let transition = stack.transition_style().native();
 
-        let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        container.set_hexpand(true);
-        container.set_vexpand(true);
+    let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    container.set_hexpand(true);
+    container.set_vexpand(true);
 
-        let bar_container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        container.append(&bar_container);
+    let bar_container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    container.append(&bar_container);
 
-        let header_bar = gtk4::HeaderBar::new();
-        let scoped_css = ScopedCss::attach(
-            &header_bar,
-            "waterui-navigation-headerbar",
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-        bar_container.append(&header_bar);
+    let header_bar = gtk4::HeaderBar::new();
+    let scoped_css = ScopedCss::attach(
+        &header_bar,
+        "waterui-navigation-headerbar",
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    bar_container.append(&header_bar);
 
-        let back_button = gtk4::Button::with_label(
-            navigation_back_label()
-                .resolve(env)
-                .accessibility_label()
-                .snapshot()
-                .to_plain()
-                .as_str(),
-        );
-        back_button.set_visible(false);
-        let leading_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let trailing_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        let search_holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        leading_slot.append(&back_button);
-        header_bar.pack_start(&leading_slot);
-        header_bar.pack_end(&trailing_slot);
-        bar_container.append(&search_holder);
+    let back_button = gtk4::Button::with_label(
+        navigation_back_label()
+            .resolve(env)
+            .accessibility_label()
+            .snapshot()
+            .to_plain()
+            .as_str(),
+    );
+    back_button.set_visible(false);
+    let leading_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let trailing_slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    let search_holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    leading_slot.append(&back_button);
+    header_bar.pack_start(&leading_slot);
+    header_bar.pack_end(&trailing_slot);
+    bar_container.append(&search_holder);
 
-        let gtk_stack = gtk4::Stack::new();
-        gtk_stack.set_hexpand(true);
-        gtk_stack.set_vexpand(true);
-        apply_stack_transition(&gtk_stack, transition);
-        container.append(&gtk_stack);
-        let bottom_holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        container.append(&bottom_holder);
+    let gtk_stack = gtk4::Stack::new();
+    gtk_stack.set_hexpand(true);
+    gtk_stack.set_vexpand(true);
+    apply_stack_transition(&gtk_stack, transition);
+    container.append(&gtk_stack);
+    let bottom_holder = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    container.append(&bottom_holder);
 
-        let mut child_env = env.clone();
-        let controller = GtkNavigationController::new(
-            gtk_stack.clone(),
-            bar_container,
-            header_bar,
-            leading_slot,
-            trailing_slot,
-            search_holder,
-            bottom_holder,
-            back_button.clone(),
-            scoped_css,
-            transition,
-            &child_env,
-        );
-        let navigation_controller = NavigationController::new(controller.clone());
-        child_env.insert(navigation_controller.clone());
-        controller.set_env(child_env.clone());
+    let mut child_env = env.clone();
+    let controller = GtkNavigationController::new(
+        gtk_stack.clone(),
+        bar_container,
+        header_bar,
+        leading_slot,
+        trailing_slot,
+        search_holder,
+        bottom_holder,
+        back_button.clone(),
+        scoped_css,
+        transition,
+        &child_env,
+    );
+    let navigation_controller = NavigationController::new(controller.clone());
+    child_env.insert(navigation_controller.clone());
+    controller.set_env(child_env.clone());
 
-        back_button.connect_clicked({
-            let navigation_controller = navigation_controller;
-            move |_| {
-                navigation_controller.request_pop(1);
-            }
-        });
+    back_button.connect_clicked({
+        let navigation_controller = navigation_controller;
+        move |_| {
+            navigation_controller.request_pop(1);
+        }
+    });
 
-        let NavigationView { bar, content, .. } = resolve_navigation_root(root, &child_env);
-        let bar = render_navigation_bar(bar, &child_env, renderer);
-        controller.set_root_bar_state(
-            bar.title,
-            bar.leading,
-            bar.trailing,
-            bar.bottom,
-            bar.search,
-            bar.color,
-            bar.hidden,
-        );
-        let root_widget = renderer.render_any(content, &child_env);
-        gtk_stack.add_named(&root_widget, Some("root"));
-        gtk_stack.set_visible_child_name("root");
+    let root = stack.resolve(&child_env);
+    let (content, meta) = root.split_content();
+    let bar = render_navigation_bar(meta.into_bar(), &child_env, renderer);
+    controller.set_root_bar_state(
+        bar.title,
+        bar.leading,
+        bar.trailing,
+        bar.bottom,
+        bar.search,
+        bar.color,
+        bar.hidden,
+    );
+    let root_widget = renderer.render_child(content, &child_env);
+    gtk_stack.add_named(&root_widget, Some("root"));
+    gtk_stack.set_visible_child_name("root");
 
-        container.upcast()
-    }
+    container.upcast()
 }
 
 #[derive(Clone)]
@@ -428,7 +454,9 @@ impl GtkNavigationController {
 }
 
 impl CustomNavigationController for GtkNavigationController {
-    fn apply(&mut self, transaction: NavigationTransaction) {
+    type Slot = Child<GtkRenderer>;
+
+    fn apply(&mut self, transaction: NavigationTransaction<Self::Slot>) {
         let NavigationTransaction {
             retained_prefix,
             removed,
@@ -451,17 +479,17 @@ impl CustomNavigationController for GtkNavigationController {
 }
 
 impl GtkNavigationControllerInner {
-    fn push(&mut self, content: NavigationView) {
+    fn push(&mut self, nav: ResolvedNavigationView<Child<GtkRenderer>>) {
         let id = format!("view_{}", self.next_id);
         self.next_id += 1;
-        let transition = content
-            .transition
-            .as_ref()
+        let transition = nav
+            .transition()
             .map_or(self.stack_transition, AnyNavigationTransition::native);
         apply_stack_transition(&self.stack, transition);
 
+        let (content, meta) = nav.split_content();
         let mut renderer = GtkRenderer::new();
-        let content_widget = renderer.render_any(content.content, &self.env);
+        let content_widget = renderer.render_child(content, &self.env);
         let view_container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         view_container.set_hexpand(true);
         view_container.set_vexpand(true);
@@ -469,7 +497,7 @@ impl GtkNavigationControllerInner {
         self.stack.add_named(&view_container, Some(&id));
         self.stack.set_visible_child_name(&id);
 
-        let bar = render_navigation_bar(content.bar, &self.env, &mut renderer);
+        let bar = render_navigation_bar(meta.into_bar(), &self.env, &mut renderer);
 
         self.view_stack.push(NavigationViewState {
             id,
@@ -603,8 +631,8 @@ const SPLIT_DESTINATION_CACHE_CAPACITY: usize = 8;
 fn cached_split_host_switcher(
     host: gtk4::Box,
     env: Environment,
-    placeholder: AnyViewBuilder<AnyView>,
-    destination: impl Fn(Id) -> AnyView + 'static,
+    placeholder: SlotBuilder<Child<GtkRenderer>>,
+    destination: impl Fn(Id, &Environment, &mut GtkRenderer) -> Widget + 'static,
 ) -> Rc<dyn Fn(Option<Id>)> {
     // Insertion-ordered so the front is the least recently shown: a hit moves
     // its entry to the back, and eviction takes from the front.
@@ -622,10 +650,11 @@ fn cached_split_host_switcher(
             let existing = widgets.borrow().get(&selected).cloned();
             let widget = existing.map_or_else(
                 || {
-                    let view = selected
-                        .map_or_else(|| placeholder.build(), |selected| destination(selected));
                     let mut renderer = GtkRenderer::new();
-                    let widget = renderer.render_any(view, &env);
+                    let widget = selected.map_or_else(
+                        || renderer.render_child(placeholder.build(), &env),
+                        |selected| destination(selected, &env, &mut renderer),
+                    );
                     widget.set_hexpand(true);
                     widget.set_vexpand(true);
                     let mut widgets = widgets.borrow_mut();
@@ -656,122 +685,127 @@ fn cached_split_host_switcher(
     })
 }
 
-impl GtkComponent for NavigationSplitLayout {
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "validated logical column widths are converted to GTK coordinates"
-    )]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one cohesive widget-construction pass; splitting it would scatter GTK setup order"
-    )]
-    fn render(self, env: &Environment, renderer: &mut GtkRenderer) -> Widget {
-        let (
-            primary,
-            placeholder,
-            primary_selection,
-            content,
-            secondary_selection,
-            detail,
-            visibility,
-            column_width,
-            style,
-        ) = self.into_parts();
-        let outer = gtk4::Paned::new(gtk4::Orientation::Horizontal);
-        let preferred_width = match style {
-            waterui_navigation::NativeNavigationSplitStyle::Automatic
-            | waterui_navigation::NativeNavigationSplitStyle::Balanced => column_width.ideal(),
-            waterui_navigation::NativeNavigationSplitStyle::ProminentDetail => column_width.min(),
-        };
-        outer.set_position(preferred_width.round() as i32);
-        let primary_widget = renderer.render_any(primary.build(), env);
-        primary_widget.set_hexpand(true);
-        primary_widget.set_vexpand(true);
-        outer.set_start_child(Some(&primary_widget));
+/// Renders a `NavigationSplitLayout` as a GTK4 `Paned` layout.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "validated logical column widths are converted to GTK coordinates"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one cohesive widget-construction pass; splitting it would scatter GTK setup order"
+)]
+pub(crate) fn render_navigation_split<C: ChildView<GtkRenderer>>(
+    split: NavigationSplitLayout<C>,
+    env: &Environment,
+    renderer: &mut GtkRenderer,
+) -> Widget {
+    let (
+        primary,
+        placeholder,
+        primary_selection,
+        content,
+        secondary_selection,
+        detail,
+        visibility,
+        column_width,
+        style,
+    ) = split.into_parts();
+    let placeholder = placeholder.map_slot(C::into_child);
+    let outer = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+    let preferred_width = match style {
+        NavigationSplitStyle::ProminentDetail => column_width.min(),
+        _ => column_width.ideal(),
+    };
+    outer.set_position(preferred_width.round() as i32);
+    let primary_widget = renderer.render_child(primary.build(), env);
+    primary_widget.set_hexpand(true);
+    primary_widget.set_vexpand(true);
+    outer.set_start_child(Some(&primary_widget));
 
-        let content_host = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        content_host.set_hexpand(true);
-        content_host.set_vexpand(true);
-        let detail_host = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        detail_host.set_hexpand(true);
-        detail_host.set_vexpand(true);
-        let is_three_column = content.is_some();
-        if is_three_column {
-            let inner = gtk4::Paned::new(gtk4::Orientation::Horizontal);
-            inner.set_position(preferred_width.round() as i32);
-            inner.set_start_child(Some(&content_host));
-            inner.set_end_child(Some(&detail_host));
-            outer.set_end_child(Some(&inner));
-        } else {
-            outer.set_end_child(Some(&detail_host));
-        }
+    let content_host = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content_host.set_hexpand(true);
+    content_host.set_vexpand(true);
+    let detail_host = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    detail_host.set_hexpand(true);
+    detail_host.set_vexpand(true);
+    let is_three_column = content.is_some();
+    if is_three_column {
+        let inner = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        inner.set_position(preferred_width.round() as i32);
+        inner.set_start_child(Some(&content_host));
+        inner.set_end_child(Some(&detail_host));
+        outer.set_end_child(Some(&inner));
+    } else {
+        outer.set_end_child(Some(&detail_host));
+    }
 
-        let env = env.clone();
-        let mut guards: Vec<nami::watcher::BoxWatcherGuard> = Vec::new();
-        if let Some(content) = content {
-            let switch_content = cached_split_host_switcher(
-                content_host.clone(),
-                env.clone(),
-                placeholder.clone(),
-                move |selected| AnyView::new(content.build(selected)),
-            );
-            switch_content(primary_selection.snapshot());
-            guards.push(primary_selection.computed().watch({
-                let switch_content = Rc::clone(&switch_content);
-                move |ctx: nami::watcher::Context<Option<Id>>| {
-                    switch_content(ctx.into_value());
-                }
-            }));
-        }
-
-        let detail_selection = secondary_selection.unwrap_or_else(|| primary_selection.clone());
-        let switch_detail =
-            cached_split_host_switcher(detail_host.clone(), env, placeholder, move |selected| {
-                AnyView::new(detail.build(selected))
-            });
-        switch_detail(detail_selection.snapshot());
-        guards.push(detail_selection.computed().watch({
-            let switch_detail = Rc::clone(&switch_detail);
+    let env = env.clone();
+    let mut guards: Vec<nami::watcher::BoxWatcherGuard> = Vec::new();
+    if let Some(content) = content {
+        let switch_content = cached_split_host_switcher(
+            content_host.clone(),
+            env.clone(),
+            placeholder.clone(),
+            move |selected, env, renderer| {
+                render_navigation_view(content.build(selected), env, renderer)
+            },
+        );
+        switch_content(primary_selection.snapshot());
+        guards.push(primary_selection.computed().watch({
+            let switch_content = Rc::clone(&switch_content);
             move |ctx: nami::watcher::Context<Option<Id>>| {
-                switch_detail(ctx.into_value());
+                switch_content(ctx.into_value());
             }
         }));
-
-        let apply_visibility = {
-            let primary = primary_widget;
-            let content = content_host;
-            let detail = detail_host;
-            move |value: waterui_navigation::NavigationSplitColumnVisibility| {
-                let (show_primary, show_content) = match value {
-                    waterui_navigation::NavigationSplitColumnVisibility::Automatic
-                    | waterui_navigation::NavigationSplitColumnVisibility::All => {
-                        (true, is_three_column)
-                    }
-                    waterui_navigation::NavigationSplitColumnVisibility::DoubleColumn => {
-                        (!is_three_column, is_three_column)
-                    }
-                    waterui_navigation::NavigationSplitColumnVisibility::DetailOnly => {
-                        (false, false)
-                    }
-                };
-                primary.set_visible(show_primary);
-                content.set_visible(show_content);
-                detail.set_visible(true);
-            }
-        };
-        apply_visibility(visibility.snapshot());
-        guards.push(visibility.watch(
-            move |ctx: nami::watcher::Context<
-                waterui_navigation::NavigationSplitColumnVisibility,
-            >| {
-                let value = ctx.into_value();
-                glib::idle_add_local_once({
-                    let apply_visibility = apply_visibility.clone();
-                    move || apply_visibility(value)
-                });
-            },
-        ));
-        store_watcher_guards(&outer, guards);
-        outer.upcast()
     }
+
+    let detail_selection = secondary_selection.unwrap_or_else(|| primary_selection.clone());
+    let switch_detail = cached_split_host_switcher(
+        detail_host.clone(),
+        env,
+        placeholder,
+        move |selected, env, renderer| {
+            render_navigation_view(detail.build(selected), env, renderer)
+        },
+    );
+    switch_detail(detail_selection.snapshot());
+    guards.push(detail_selection.computed().watch({
+        let switch_detail = Rc::clone(&switch_detail);
+        move |ctx: nami::watcher::Context<Option<Id>>| {
+            switch_detail(ctx.into_value());
+        }
+    }));
+
+    let apply_visibility = {
+        let primary = primary_widget;
+        let content = content_host;
+        let detail = detail_host;
+        move |value: waterui_navigation::NavigationSplitColumnVisibility| {
+            let (show_primary, show_content) = match value {
+                waterui_navigation::NavigationSplitColumnVisibility::Automatic
+                | waterui_navigation::NavigationSplitColumnVisibility::All => {
+                    (true, is_three_column)
+                }
+                waterui_navigation::NavigationSplitColumnVisibility::DoubleColumn => {
+                    (!is_three_column, is_three_column)
+                }
+                waterui_navigation::NavigationSplitColumnVisibility::DetailOnly => (false, false),
+            };
+            primary.set_visible(show_primary);
+            content.set_visible(show_content);
+            detail.set_visible(true);
+        }
+    };
+    apply_visibility(visibility.snapshot());
+    guards.push(visibility.watch(
+        move |ctx: nami::watcher::Context<waterui_navigation::NavigationSplitColumnVisibility>| {
+            let value = ctx.into_value();
+            glib::idle_add_local_once({
+                let apply_visibility = apply_visibility.clone();
+                move || apply_visibility(value)
+            });
+        },
+    ));
+    store_watcher_guards(&outer, guards);
+    outer.upcast()
 }

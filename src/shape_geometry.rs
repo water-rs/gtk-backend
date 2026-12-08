@@ -93,10 +93,6 @@ pub fn resolve(kind: ShapeKind, width: f64, height: f64) -> ShapeGeometry {
     let height = height.max(0.0);
     let shorter = width.min(height);
     let limit = shorter / 2.0;
-    let circular = |radius: f32| Corner::circular((f64::from(radius) * shorter).clamp(0.0, limit));
-    // A fixed radius is an absolute length in points, capped at the same
-    // ceiling a normalized 0.5 lands on.
-    let fixed = |radius: f32| Corner::circular(f64::from(radius.max(0.0)).min(limit));
     let full = |corners: [Corner; 4]| {
         ShapeGeometry::Rounded(RoundedRect {
             x: 0.0,
@@ -124,31 +120,20 @@ pub fn resolve(kind: ShapeKind, width: f64, height: f64) -> ShapeGeometry {
                 vertical: height / 2.0,
             }; 4],
         ),
-        ShapeKind::RoundedRect { corner_radius } => full([circular(corner_radius); 4]),
-        ShapeKind::UnevenRoundedRect {
-            top_left,
-            top_right,
-            bottom_right,
-            bottom_left,
-        } => full([
-            circular(top_left),
-            circular(top_right),
-            circular(bottom_right),
-            circular(bottom_left),
-        ]),
+        ShapeKind::RoundedRect { radii } => {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "CornerRadii resolves against f32 shorter side"
+            )]
+            let [tl, tr, br, bl] = radii.resolve_clockwise(shorter as f32);
+            full([
+                Corner::circular(f64::from(tl)),
+                Corner::circular(f64::from(tr)),
+                Corner::circular(f64::from(br)),
+                Corner::circular(f64::from(bl)),
+            ])
+        }
         ShapeKind::Capsule => full([Corner::circular(limit); 4]),
-        ShapeKind::FixedRoundedRect { corner_radius } => full([fixed(corner_radius); 4]),
-        ShapeKind::FixedUnevenRoundedRect {
-            top_left,
-            top_right,
-            bottom_right,
-            bottom_left,
-        } => full([
-            fixed(top_left),
-            fixed(top_right),
-            fixed(bottom_right),
-            fixed(bottom_left),
-        ]),
         ShapeKind::CustomPath => ShapeGeometry::CustomPath,
     }
 }
@@ -156,7 +141,7 @@ pub fn resolve(kind: ShapeKind, width: f64, height: f64) -> ShapeGeometry {
 #[cfg(test)]
 mod tests {
     use super::{Corner, RoundedRect, ShapeGeometry, resolve};
-    use waterui_shape::ShapeKind;
+    use waterui_shape::{CornerRadii, CornerRadius, ShapeKind};
 
     fn rounded(kind: ShapeKind, width: f64, height: f64) -> RoundedRect {
         match resolve(kind, width, height) {
@@ -187,7 +172,7 @@ mod tests {
     fn rounded_rect_corners_are_circular_on_a_wide_rect() {
         let rect = rounded(
             ShapeKind::RoundedRect {
-                corner_radius: 12.0 / 50.0,
+                radii: CornerRadii::uniform(CornerRadius::fraction(12.0 / 50.0)),
             },
             200.0,
             50.0,
@@ -202,7 +187,7 @@ mod tests {
     fn rounded_rect_corners_are_circular_on_a_tall_rect() {
         let rect = rounded(
             ShapeKind::RoundedRect {
-                corner_radius: 12.0 / 50.0,
+                radii: CornerRadii::uniform(CornerRadius::fraction(12.0 / 50.0)),
             },
             50.0,
             200.0,
@@ -212,18 +197,26 @@ mod tests {
 
     #[test]
     fn rounded_rect_radius_saturates_at_half_the_shorter_side() {
-        let rect = rounded(ShapeKind::RoundedRect { corner_radius: 0.9 }, 200.0, 50.0);
+        let rect = rounded(
+            ShapeKind::RoundedRect {
+                radii: CornerRadii::uniform(CornerRadius::fraction(0.9)),
+            },
+            200.0,
+            50.0,
+        );
         assert_corners(rect.corners, [Corner::circular(25.0); 4]);
     }
 
     #[test]
     fn uneven_rounded_rect_keeps_each_corner_circular() {
         let rect = rounded(
-            ShapeKind::UnevenRoundedRect {
-                top_left: 0.2,
-                top_right: 0.1,
-                bottom_right: 0.0,
-                bottom_left: 0.4,
+            ShapeKind::RoundedRect {
+                radii: CornerRadii::from_corners(
+                    CornerRadius::fraction(0.2),
+                    CornerRadius::fraction(0.1),
+                    CornerRadius::fraction(0.4),
+                    CornerRadius::fraction(0.0),
+                ),
             },
             200.0,
             50.0,
@@ -246,8 +239,8 @@ mod tests {
     fn fixed_rounded_rect_keeps_its_radius_at_any_aspect() {
         for (width, height) in [(200.0, 50.0), (50.0, 200.0), (300.0, 28.0)] {
             let rect = rounded(
-                ShapeKind::FixedRoundedRect {
-                    corner_radius: 12.0,
+                ShapeKind::RoundedRect {
+                    radii: CornerRadii::uniform(CornerRadius::points(12.0)),
                 },
                 width,
                 height,
@@ -260,11 +253,13 @@ mod tests {
     #[test]
     fn fixed_uneven_rounded_rect_keeps_each_corner_in_points() {
         let rect = rounded(
-            ShapeKind::FixedUnevenRoundedRect {
-                top_left: 0.0,
-                top_right: 16.0,
-                bottom_right: 16.0,
-                bottom_left: 0.0,
+            ShapeKind::RoundedRect {
+                radii: CornerRadii::from_corners(
+                    CornerRadius::points(0.0),
+                    CornerRadius::points(16.0),
+                    CornerRadius::points(0.0),
+                    CornerRadius::points(16.0),
+                ),
             },
             360.0,
             300.0,

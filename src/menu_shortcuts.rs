@@ -20,9 +20,11 @@ use std::rc::Rc;
 
 use glib::translate::FromGlib as _;
 use gtk4::prelude::*;
-use nami::{Computed, Signal as _};
+use nami::{Computed, Signal as _, SignalExt as _};
+use waterui_controls::NoopSlot;
+use waterui_controls::label::SemanticLabel;
 use waterui_controls::menu::{
-    Menu, NamedKey, ResolvedCommand, ResolvedMenuItem, Shortcut, ShortcutKey,
+    Menu, ResolvedCommand, ResolvedMenuItem, Shortcut, ShortcutKey, ShortcutNamedKey,
     resolve_menu_bar_items,
 };
 use waterui_core::handler::SharedAction;
@@ -47,77 +49,62 @@ pub struct Accelerator {
 }
 
 /// The GDK keyval a named shortcut key arms.
-///
-/// # Panics
-///
-/// On a named key GDK has no menu-accelerator keyval for.
-fn named_keyval(named: NamedKey) -> gdk4::Key {
+const fn named_keyval(named: ShortcutNamedKey) -> gdk4::Key {
     use gdk4::Key;
     match named {
-        NamedKey::Backspace => Key::BackSpace,
-        NamedKey::Tab => Key::Tab,
-        NamedKey::Enter => Key::Return,
-        NamedKey::Escape => Key::Escape,
-        NamedKey::Delete => Key::Delete,
-        NamedKey::Insert => Key::Insert,
-        NamedKey::Home => Key::Home,
-        NamedKey::End => Key::End,
-        NamedKey::PageUp => Key::Page_Up,
-        NamedKey::PageDown => Key::Page_Down,
-        NamedKey::ArrowLeft => Key::Left,
-        NamedKey::ArrowUp => Key::Up,
-        NamedKey::ArrowRight => Key::Right,
-        NamedKey::ArrowDown => Key::Down,
-        NamedKey::PrintScreen => Key::Print,
-        NamedKey::Pause => Key::Pause,
-        NamedKey::ContextMenu => Key::Menu,
-        NamedKey::Help => Key::Help,
-        NamedKey::Clear => Key::Clear,
-        NamedKey::Select => Key::Select,
-        NamedKey::Execute => Key::Execute,
-        NamedKey::Find => Key::Find,
-        NamedKey::Undo => Key::Undo,
-        NamedKey::Redo => Key::Redo,
-        NamedKey::F1 => Key::F1,
-        NamedKey::F2 => Key::F2,
-        NamedKey::F3 => Key::F3,
-        NamedKey::F4 => Key::F4,
-        NamedKey::F5 => Key::F5,
-        NamedKey::F6 => Key::F6,
-        NamedKey::F7 => Key::F7,
-        NamedKey::F8 => Key::F8,
-        NamedKey::F9 => Key::F9,
-        NamedKey::F10 => Key::F10,
-        NamedKey::F11 => Key::F11,
-        NamedKey::F12 => Key::F12,
-        NamedKey::F13 => Key::F13,
-        NamedKey::F14 => Key::F14,
-        NamedKey::F15 => Key::F15,
-        NamedKey::F16 => Key::F16,
-        NamedKey::F17 => Key::F17,
-        NamedKey::F18 => Key::F18,
-        NamedKey::F19 => Key::F19,
-        NamedKey::F20 => Key::F20,
-        NamedKey::F21 => Key::F21,
-        NamedKey::F22 => Key::F22,
-        NamedKey::F23 => Key::F23,
-        NamedKey::F24 => Key::F24,
-        _ => panic!(
-            "the shortcut key `{named}` has no GDK accelerator keyval, so a GTK menu cannot arm \
-             it; choose a key GTK menus support"
-        ),
+        ShortcutNamedKey::Backspace => Key::BackSpace,
+        ShortcutNamedKey::Tab => Key::Tab,
+        ShortcutNamedKey::Enter => Key::Return,
+        ShortcutNamedKey::Escape => Key::Escape,
+        ShortcutNamedKey::Delete => Key::Delete,
+        ShortcutNamedKey::Insert => Key::Insert,
+        ShortcutNamedKey::Home => Key::Home,
+        ShortcutNamedKey::End => Key::End,
+        ShortcutNamedKey::PageUp => Key::Page_Up,
+        ShortcutNamedKey::PageDown => Key::Page_Down,
+        ShortcutNamedKey::ArrowLeft => Key::Left,
+        ShortcutNamedKey::ArrowUp => Key::Up,
+        ShortcutNamedKey::ArrowRight => Key::Right,
+        ShortcutNamedKey::ArrowDown => Key::Down,
+        ShortcutNamedKey::PrintScreen => Key::Print,
+        ShortcutNamedKey::Pause => Key::Pause,
+        ShortcutNamedKey::ContextMenu => Key::Menu,
+        ShortcutNamedKey::Help => Key::Help,
+        ShortcutNamedKey::Clear => Key::Clear,
+        ShortcutNamedKey::Select => Key::Select,
+        ShortcutNamedKey::Execute => Key::Execute,
+        ShortcutNamedKey::F1 => Key::F1,
+        ShortcutNamedKey::F2 => Key::F2,
+        ShortcutNamedKey::F3 => Key::F3,
+        ShortcutNamedKey::F4 => Key::F4,
+        ShortcutNamedKey::F5 => Key::F5,
+        ShortcutNamedKey::F6 => Key::F6,
+        ShortcutNamedKey::F7 => Key::F7,
+        ShortcutNamedKey::F8 => Key::F8,
+        ShortcutNamedKey::F9 => Key::F9,
+        ShortcutNamedKey::F10 => Key::F10,
+        ShortcutNamedKey::F11 => Key::F11,
+        ShortcutNamedKey::F12 => Key::F12,
+        ShortcutNamedKey::F13 => Key::F13,
+        ShortcutNamedKey::F14 => Key::F14,
+        ShortcutNamedKey::F15 => Key::F15,
+        ShortcutNamedKey::F16 => Key::F16,
+        ShortcutNamedKey::F17 => Key::F17,
+        ShortcutNamedKey::F18 => Key::F18,
+        ShortcutNamedKey::F19 => Key::F19,
+        ShortcutNamedKey::F20 => Key::F20,
+        ShortcutNamedKey::F21 => Key::F21,
+        ShortcutNamedKey::F22 => Key::F22,
+        ShortcutNamedKey::F23 => Key::F23,
+        ShortcutNamedKey::F24 => Key::F24,
     }
 }
 
 impl Accelerator {
     /// The chord `shortcut` arms: its character through GDK's Unicode
     /// keyvals, or its named key's own keyval.
-    ///
-    /// # Panics
-    ///
-    /// On a named key GTK menus cannot arm.
     pub fn from_shortcut(shortcut: &Shortcut) -> Self {
-        let key = match &shortcut.key {
+        let key = match shortcut.key() {
             ShortcutKey::Character(character) => {
                 // SAFETY: a GDK keyval is a plain `guint` that `Key` wraps
                 // without further invariants, and `gdk_unicode_to_keyval`
@@ -128,7 +115,7 @@ impl Accelerator {
             }
             ShortcutKey::Named(named) => named_keyval(*named),
         };
-        let flags = shortcut.modifiers;
+        let flags = shortcut.modifiers();
         let mut modifiers = gdk4::ModifierType::empty();
         modifiers.set(
             gdk4::ModifierType::CONTROL_MASK,
@@ -240,12 +227,10 @@ fn chord_controller(window_env: Environment) -> gtk4::EventControllerKey {
 /// registry itself.
 pub fn arm_menu_bar(
     window_env: &Environment,
-    menu_bar: &Computed<Vec<Menu>>,
+    menu_bar: &Computed<Vec<Menu<SemanticLabel>>>,
     app_env: &Environment,
 ) {
-    let items = resolve_menu_bar_items(menu_bar, app_env);
-    // No menu-bar surface is drawn, so nothing else converts its shortcuts
-    // before a key press does: a key GTK cannot arm panics here instead.
+    let items = resolve_menu_bar_items::<_, NoopSlot>(menu_bar, app_env);
     collect_chords(&items.snapshot(), app_env, &mut Vec::new());
     let _app_bar = registry(window_env).register(SourceItems::Live(items), app_env.clone(), None);
 }
@@ -253,11 +238,19 @@ pub fn arm_menu_bar(
 /// Arms a mounted `Menu`'s chords while `widget` is mapped: mapping
 /// registers the source, unmapping — which unmounting always does —
 /// unregisters it. The items are read at dispatch, so item edits apply.
-pub fn arm_while_mapped(
+pub fn arm_while_mapped<S: 'static>(
     widget: &impl IsA<gtk4::Widget>,
-    items: Computed<Vec<ResolvedMenuItem>>,
+    items: Computed<Vec<ResolvedMenuItem<S>>>,
     env: &Environment,
 ) {
+    let items: Computed<Vec<ResolvedMenuItem<NoopSlot>>> = items
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|item| item.map_slots(|_| NoopSlot))
+                .collect()
+        })
+        .computed();
     let registry = registry(env).clone();
     let armed: Rc<Cell<Option<SourceId>>> = Rc::default();
     widget.connect_map({
@@ -290,14 +283,21 @@ pub fn arm_while_mapped(
 ///
 /// Panics when `popover` is already mapped: call this before `popup()`,
 /// which maps it synchronously under a mapped anchor.
-pub fn arm_while_open(popover: &gtk4::Popover, items: Vec<ResolvedMenuItem>, env: &Environment) {
+pub fn arm_while_open<S: 'static>(
+    popover: &gtk4::Popover,
+    items: Vec<ResolvedMenuItem<S>>,
+    env: &Environment,
+) {
     assert!(
         !popover.is_mapped(),
         "arm_while_open must run before the menu popover pops up, so its first map arms it"
     );
     dispatch_in_popover(popover, env);
     let registry = registry(env).clone();
-    let items: Rc<[ResolvedMenuItem]> = items.into();
+    let items: Rc<[ResolvedMenuItem<NoopSlot>]> = items
+        .into_iter()
+        .map(|item| item.map_slots(|_| NoopSlot))
+        .collect();
     let armed: Rc<Cell<Option<SourceId>>> = Rc::default();
     popover.connect_map({
         let registry = registry.clone();
@@ -455,7 +455,7 @@ impl MenuShortcutRegistry {
         if let Some(popover) = popover {
             popover.popdown();
         }
-        let () = chord.action.call(&env.layered_on(window_env));
+        chord.action.run(&env.layered_on(window_env));
         true
     }
 }
@@ -464,7 +464,11 @@ impl MenuShortcutRegistry {
 /// declared Quit arms the chord of [`quit_command`], and nothing where
 /// `env` has no application quit; a declared Close Window arms the
 /// application's decided chord of [`close_window_command`].
-fn collect_chords(items: &[ResolvedMenuItem], env: &Environment, out: &mut Vec<Chord>) {
+fn collect_chords<S: 'static>(
+    items: &[ResolvedMenuItem<S>],
+    env: &Environment,
+    out: &mut Vec<Chord>,
+) {
     for item in items {
         match item {
             ResolvedMenuItem::Command(command) => collect_command_chord(command, out),
@@ -476,19 +480,19 @@ fn collect_chords(items: &[ResolvedMenuItem], env: &Environment, out: &mut Vec<C
             ResolvedMenuItem::CloseWindow => {
                 collect_command_chord(&close_window_command(env), out);
             }
-            ResolvedMenuItem::Menu(menu) => collect_chords(&menu.items.snapshot(), env, out),
+            ResolvedMenuItem::Menu(menu) => collect_chords(&menu.items().snapshot(), env, out),
             ResolvedMenuItem::Divider => {}
         }
     }
 }
 
-fn collect_command_chord(command: &ResolvedCommand, out: &mut Vec<Chord>) {
-    if let Some(shortcut) = &command.shortcut {
+fn collect_command_chord<S>(command: &ResolvedCommand<S>, out: &mut Vec<Chord>) {
+    if let Some(shortcut) = command.shortcut() {
         out.push(Chord {
             accelerator: Accelerator::from_shortcut(shortcut),
-            action: command.action.clone(),
-            disabled: command.disabled.clone(),
-            label: command.label.content.snapshot().to_plain(),
+            action: command.action().clone(),
+            disabled: command.is_disabled().clone(),
+            label: command.label().content().snapshot().to_plain(),
         });
     }
 }
@@ -504,7 +508,7 @@ mod tests {
 
     use gdk4::ModifierType;
     use waterui::app::{App, TerminationHost};
-    use waterui_controls::menu::{CommandExt as _, MenuItem};
+    use waterui_controls::menu::{CommandExt as _, MenuItem, NamedKey};
 
     use super::*;
     use crate::components::menu::rebuild_menu_popover;
@@ -603,8 +607,8 @@ mod tests {
         init();
         let env = Environment::new();
         let fired = Rc::new(Cell::new(0));
-        let remove = Shortcut::new(NamedKey::Delete).command();
-        let confirm = Shortcut::new(NamedKey::Enter).shift();
+        let remove = Shortcut::new(ShortcutNamedKey::Delete).command();
+        let confirm = Shortcut::new(ShortcutNamedKey::Enter).shift();
         let delete_chord = Accelerator {
             key: gdk4::Key::Delete,
             modifiers: ModifierType::CONTROL_MASK,
@@ -642,9 +646,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "has no GDK accelerator keyval")]
-    fn a_named_key_without_a_keyval_panics() {
-        let _ = Accelerator::from_shortcut(&Shortcut::new(NamedKey::AudioVolumeUp));
+    fn an_unarmable_named_key_is_rejected_by_shortcut_named_key() {
+        assert!(ShortcutNamedKey::try_from(NamedKey::AudioVolumeUp).is_err());
     }
 
     fn label_texts(widget: &gtk4::Widget, out: &mut Vec<String>) {
@@ -777,10 +780,13 @@ mod tests {
         window_env.insert(registry.clone());
         let bar = Rc::new(Cell::new(0));
         let mounted = Rc::new(Cell::new(0));
-        let menu_bar = Computed::constant(vec![Menu::new(
-            "App",
-            counting_command("Close", Shortcut::new('w').control(), &bar),
-        )]);
+        let menu_bar = Computed::constant(vec![
+            Menu::new(
+                "App",
+                counting_command("Close", Shortcut::new('w').control(), &bar),
+            )
+            .into_semantic(),
+        ]);
         arm_menu_bar(&window_env, &menu_bar, &Environment::new());
 
         assert!(press(&registry, ctrl('w')));
@@ -819,17 +825,20 @@ mod tests {
         window_env.insert(MenuShortcutRegistry::default());
         window_env.insert(WindowMark("main"));
         let seen: Rc<Cell<Option<&'static str>>> = Rc::default();
-        let menu_bar = Computed::constant(vec![Menu::new(
-            "App",
-            "Mark"
-                .action({
-                    let seen = seen.clone();
-                    move |waterui_core::extract::Use(mark): waterui_core::extract::Use<
-                        WindowMark,
-                    >| seen.set(Some(mark.0))
-                })
-                .shortcut(Shortcut::new('m').command()),
-        )]);
+        let menu_bar = Computed::constant(vec![
+            Menu::new(
+                "App",
+                "Mark"
+                    .action({
+                        let seen = seen.clone();
+                        move |waterui_core::extract::Use(mark): waterui_core::extract::Use<
+                            WindowMark,
+                        >| seen.set(Some(mark.0))
+                    })
+                    .shortcut(Shortcut::new('m').command()),
+            )
+            .into_semantic(),
+        ]);
         arm_menu_bar(&window_env, &menu_bar, &app_env);
 
         let pressed = ctrl('m');
@@ -857,14 +866,14 @@ mod tests {
         init();
         let terminated = TerminateCount::default();
         let mut app_env = Environment::new();
-        let _machine = App::new_with_windows(Vec::new(), Environment::new())
+        let _machine = App::new(Environment::new())
             .into_parts()
-            .termination
+            .into_termination()
             .start(&mut app_env, terminated.clone());
         let registry = MenuShortcutRegistry::default();
         let mut window_env = Environment::new();
         window_env.insert(registry.clone());
-        let menu_bar = Computed::constant(vec![Menu::new("App", MenuItem::Quit)]);
+        let menu_bar = Computed::constant(vec![Menu::new("App", MenuItem::Quit).into_semantic()]);
         arm_menu_bar(&window_env, &menu_bar, &app_env);
 
         assert!(press(&registry, ctrl('q')));
@@ -881,7 +890,7 @@ mod tests {
         let registry = MenuShortcutRegistry::default();
         let mut window_env = Environment::new();
         window_env.insert(registry.clone());
-        let menu_bar = Computed::constant(vec![Menu::new("App", MenuItem::Quit)]);
+        let menu_bar = Computed::constant(vec![Menu::new("App", MenuItem::Quit).into_semantic()]);
         arm_menu_bar(&window_env, &menu_bar, &Environment::new());
 
         assert!(!press(&registry, ctrl('q')));

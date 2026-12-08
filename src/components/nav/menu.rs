@@ -6,53 +6,55 @@ use gtk4::prelude::*;
 use gtk4::{MenuButton, Popover, Widget};
 use nami::Signal;
 use waterui::app::Quit;
+use waterui_backend_core::ChildView;
+use waterui_controls::NoopSlot;
 use waterui_controls::menu::{
     CloseWindowChord, CommandExt as _, MenuItem, ResolvedCommand, ResolvedMenu, ResolvedMenuItem,
     Shortcut,
 };
-use waterui_core::{Environment, Native};
+use waterui_core::Environment;
 
-use crate::component::GtkComponent;
 use crate::menu_shortcuts::{OwnerWindow, arm_while_mapped, dispatch_in_popover, shortcut_label};
 use crate::renderer::GtkRenderer;
 use crate::util::{store_watcher_guard, store_watcher_guards};
 
-impl GtkComponent for Native<ResolvedMenu> {
-    fn render(self, env: &Environment, renderer: &mut GtkRenderer) -> Widget {
-        let menu = self.into_inner();
+/// Renders a `ResolvedMenu` as a GTK4 `MenuButton` with a reactive popover.
+pub(crate) fn render_menu<C: ChildView<GtkRenderer>>(
+    menu: ResolvedMenu<C>,
+    env: &Environment,
+    renderer: &mut GtkRenderer,
+) -> Widget {
+    let button = MenuButton::new();
+    let label = renderer.render_child(menu.label.build(), env);
+    button.set_child(Some(&label));
 
-        let button = MenuButton::new();
-        let label = renderer.render_any(menu.label, env);
-        button.set_child(Some(&label));
+    let popover = Popover::new();
+    button.set_popover(Some(&popover));
+    dispatch_in_popover(&popover, env);
 
-        let popover = Popover::new();
-        button.set_popover(Some(&popover));
-        dispatch_in_popover(&popover, env);
+    rebuild_menu_popover(&popover, menu.items.snapshot(), env);
+    arm_while_mapped(&button, menu.items.clone(), env);
 
-        rebuild_menu_popover(&popover, menu.items.snapshot(), env);
-        arm_while_mapped(&button, menu.items.clone(), env);
-
-        let guard = menu.items.watch({
-            let popover = popover;
+    let guard = menu.items.watch({
+        let popover = popover;
+        let env = env.clone();
+        move |ctx| {
+            let items = ctx.into_value();
+            let popover = popover.clone();
             let env = env.clone();
-            move |ctx| {
-                let items = ctx.into_value();
-                let popover = popover.clone();
-                let env = env.clone();
-                glib::idle_add_local_once(move || {
-                    rebuild_menu_popover(&popover, items, &env);
-                });
-            }
-        });
+            glib::idle_add_local_once(move || {
+                rebuild_menu_popover(&popover, items, &env);
+            });
+        }
+    });
 
-        store_watcher_guard(&button, Box::new(guard));
-        button.upcast()
-    }
+    store_watcher_guard(&button, Box::new(guard));
+    button.upcast()
 }
 
-pub(crate) fn rebuild_menu_popover(
+pub(crate) fn rebuild_menu_popover<S: 'static>(
     popover: &Popover,
-    items: Vec<ResolvedMenuItem>,
+    items: Vec<ResolvedMenuItem<S>>,
     env: &Environment,
 ) {
     let list = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -64,9 +66,9 @@ pub(crate) fn rebuild_menu_popover(
     popover.set_child(Some(&list));
 }
 
-pub(crate) fn append_menu_items(
+pub(crate) fn append_menu_items<S: 'static>(
     list: &gtk4::Box,
-    items: Vec<ResolvedMenuItem>,
+    items: Vec<ResolvedMenuItem<S>>,
     env: &Environment,
     on_activate: &Rc<dyn Fn()>,
 ) {
@@ -88,7 +90,7 @@ pub(crate) fn append_menu_items(
             }
             ResolvedMenuItem::Menu(menu) => {
                 let button = MenuButton::new();
-                let title = gtk4::Label::new(Some(&menu.label.content.snapshot().to_plain()));
+                let title = gtk4::Label::new(Some(&menu.label().content().snapshot().to_plain()));
                 title.set_xalign(0.0);
                 button.set_child(Some(&title));
                 button.add_css_class("flat");
@@ -96,9 +98,9 @@ pub(crate) fn append_menu_items(
                 let popover = Popover::new();
                 button.set_popover(Some(&popover));
                 dispatch_in_popover(&popover, env);
-                rebuild_menu_popover(&popover, menu.items.snapshot(), env);
+                rebuild_menu_popover(&popover, menu.items().snapshot(), env);
 
-                let guard = menu.items.watch({
+                let guard = menu.items().watch({
                     let env = env.clone();
                     move |ctx| {
                         let items = ctx.into_value();
@@ -119,16 +121,16 @@ pub(crate) fn append_menu_items(
 /// Renders one resolved command as a flat labelled button, trailed by the
 /// accelerator label GTK prints for its shortcut; clicking runs the resolved
 /// action and pops the menu down.
-fn append_command_button(
+fn append_command_button<S>(
     list: &gtk4::Box,
-    command: &ResolvedCommand,
+    command: &ResolvedCommand<S>,
     env: &Environment,
     on_activate: &Rc<dyn Fn()>,
 ) {
     let button = gtk4::Button::new();
     button.add_css_class("flat");
-    let title = command.label.content.snapshot().to_plain();
-    match &command.shortcut {
+    let title = command.label().content().snapshot().to_plain();
+    match command.shortcut() {
         None => button.set_label(&title),
         Some(shortcut) => {
             let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 24);
@@ -150,9 +152,9 @@ fn append_command_button(
             button.update_property(&[gtk4::accessible::Property::KeyShortcuts(&accelerator_text)]);
         }
     }
-    button.set_sensitive(!command.disabled.snapshot());
+    button.set_sensitive(!command.is_disabled().snapshot());
 
-    let disabled_guard = command.disabled.watch({
+    let disabled_guard = command.is_disabled().watch({
         let button = button.clone();
         move |ctx: nami::watcher::Context<bool>| {
             let disabled = ctx.into_value();
@@ -163,11 +165,11 @@ fn append_command_button(
         }
     });
 
-    let action = command.action.clone();
+    let action = command.action().clone();
     let env = env.clone();
     let on_activate = on_activate.clone();
     button.connect_clicked(move |_| {
-        let () = action.call(&env);
+        action.run(&env);
         on_activate();
     });
 
@@ -185,7 +187,7 @@ pub(crate) fn quit_command(env: &Environment) -> Option<ResolvedCommand> {
         "Quit"
             .action(move || quit.request())
             .shortcut(Shortcut::new('q').command())
-            .resolve(env),
+            .resolve::<NoopSlot>(env),
     )
 }
 
@@ -195,7 +197,11 @@ pub(crate) fn quit_command(env: &Environment) -> Option<ResolvedCommand> {
 /// it runs under, so the app's `menu_bar`, resolved before any window
 /// exists, closes the focused window.
 pub(crate) fn close_window_command(env: &Environment) -> ResolvedCommand {
-    MenuItem::close_window_command(env, CloseWindowChord::of(env), |window: OwnerWindow| {
-        window.close();
-    })
+    MenuItem::close_window_command::<NoopSlot, _>(
+        env,
+        CloseWindowChord::of(env),
+        |window: OwnerWindow| {
+            window.close();
+        },
+    )
 }

@@ -1,8 +1,9 @@
-//! View renderer that dispatches `WaterUI` views to GTK widgets.
+//! View renderer implementing [`NativeBackend`] to realize `WaterUI` views as GTK widgets.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use glib::object::ObjectExt;
 use glib::value::ToValue;
@@ -12,73 +13,70 @@ use gtk4::glib::Propagation;
 use gtk4::prelude::*;
 use nami::Signal;
 use waterui::Url;
-use waterui::accessibility::{
-    AccessibilityChecked, AccessibilityChildren, AccessibilityHidden, AccessibilityLabel,
-    AccessibilityRole, AccessibilityState, AccessibilityStateSignal, AccessibilityValue,
+use waterui_accessibility::{
+    AccessibilityAdjustable, AccessibilityChecked, AccessibilityChildren,
+    AccessibilityCustomActions, AccessibilityGeometry, AccessibilityHidden, AccessibilityHint,
+    AccessibilityIdentifier, AccessibilityLabel, AccessibilityLiveRegion, AccessibilityRole,
+    AccessibilityState, AccessibilityStateSignal, AccessibilityValue,
 };
-use waterui::background::MaterialBackground;
-use waterui::border::Border;
-use waterui::component::badge::BadgeConfig;
-use waterui::component::list::ListConfig;
-use waterui::component::progress::ProgressConfig;
-use waterui::cursor::{Cursor, CursorStyle};
-use waterui::drag_drop::{
-    DragPayload, Draggable, DropDestination, Files, PlatformRepresentation, TransferKind,
-};
-use waterui::gesture::PointerButton;
-use waterui::interaction::Hittable;
-use waterui::metadata::anchored_overlay::AnchoredOverlay;
-use waterui::metadata::context_menu::ResolvedContextMenu;
-use waterui::metadata::secure::{HighDynamicRange, Secure, StandardDynamicRange};
-use waterui::prelude::Divider;
-use waterui::style::{Offset, Rotation, Scale};
-use waterui_backend_core::ViewDispatcher;
+use waterui_animation::Angle;
+use waterui_animation::animation::FrameRateVote;
+use waterui_backend_core::native_backend::{NativeBackend, Realize, report_unprovided};
+use waterui_backend_core::{ChildView, NativeBackendFamily};
+use waterui_controls::anchored_overlay::AnchoredOverlay;
+use waterui_controls::badge::BadgeConfig;
 use waterui_controls::button::ButtonConfig;
-use waterui_controls::menu::ResolvedMenu;
-use waterui_controls::slider::SliderConfig;
-use waterui_controls::stepper::StepperConfig;
-use waterui_controls::text_field::ResolvedTextFieldConfig;
-use waterui_controls::toggle::ToggleConfig;
-use waterui_core::Binding;
-use waterui_core::dynamic::Dynamic;
-use waterui_core::event::{Event, HoverEvent, LifeCycle, LifeCycleHook, OnEvent};
-use waterui_core::handler::BoxedAction;
-use waterui_core::key::{KeyHandling, KeyPress, OnKeyPress};
-use waterui_core::layout::{LayoutPriority, StretchAxis};
+use waterui_controls::card::CardConfig;
+use waterui_controls::disclosure::DisclosureConfig;
+use waterui_controls::divider::Divider;
+use waterui_controls::progress::ProgressConfig;
+use waterui_controls::secure::{DynamicRange, DynamicRangeMetadata, Secure};
+use waterui_controls::sheet::Sheet;
+use waterui_controls::tooltip::Tooltip;
+use waterui_core::backend::ErasedPayload;
+use waterui_core::handler::{BoxedAction, ExtractReportExt};
+use waterui_core::layout::{LayoutPriority, Point, StretchAxis};
 use waterui_core::metadata::MetadataKey;
-use waterui_core::{AnyView, Environment, Native, View};
-use waterui_core::{IgnorableMetadata, Metadata, Retain, Str};
-use waterui_form::picker::PickerConfig;
-use waterui_form::picker::color::ColorPickerConfig;
-use waterui_form::picker::date::DatePickerConfig;
-use waterui_form::picker::multi_date::MultiDatePickerConfig;
-use waterui_form::secure::SecureFieldConfig;
-use waterui_graphics::{
-    ExternalFrameView, FilteredView, GpuContentView, Gradient, Picture, SceneView,
-    color::{Color, WorkingColor},
+use waterui_core::{
+    AnyView, Binding, Dynamic, Environment, Metadata, NativeView, Retain, Str, View,
 };
-use waterui_icon::SystemIcon;
+use waterui_graphics::Gradient;
+use waterui_graphics::color::{Color, WorkingColor};
+use waterui_interaction::cursor::{Cursor, CursorStyle};
+use waterui_interaction::drag_drop::{
+    DragPayload, Draggable, DropDestination, DropInfo, Files, PlatformRepresentation, TransferKind,
+};
+use waterui_interaction::event::{Event, HoverEvent, LifeCycle, LifeCycleHook, OnEvent, TaskHook};
+use waterui_interaction::focus::Focused;
+use waterui_interaction::gesture::{GestureObserver, PointerButton};
+use waterui_interaction::interaction::{Hittable, Selected};
+use waterui_interaction::key::{KeyHandling, KeyPress, OnKeyPress};
 use waterui_layout::container::{FixedContainer, LazyContainer};
+use waterui_layout::pager::PagerConfig;
+use waterui_layout::report_size::ReportSize;
+use waterui_layout::resizable_split::ResizableSplitConfig;
 use waterui_layout::safe_area::IgnoreSafeArea;
 use waterui_layout::scroll::ScrollView;
 use waterui_layout::spacer::Spacer;
-use waterui_navigation::tab::TabsLayout;
-use waterui_navigation::{
-    NavigationSplitLayout, NavigationStack, NavigationTransitionDestination,
-    NavigationTransitionSource, NavigationView,
-};
-use waterui_shape::{ClipShape, ResolvedShape};
+use waterui_shape::background::{GlassBackground, MaterialBackground, MaterialGroup};
+use waterui_shape::border::Border;
+use waterui_shape::filter::Opacity;
+use waterui_shape::floating::Floating;
+use waterui_shape::style::{Offset, Rotation, Scale, Shadow};
+use waterui_shape::{ClipShape, Mask, ResolvedShape, ResolvedStrokedShape, ShapeKind};
+use waterui_structural_transition::TransitionSpec;
 use waterui_text::TextConfig;
-#[cfg(feature = "webview-system")]
-use waterui_webview::WebView;
 
 use crate::browser_input;
-use crate::component::GtkComponent;
+use crate::components::extras::{WuiReportSize, attach_sheet};
 use crate::components::graphics::clip_shape_widget::WuiClipShape;
+use crate::components::graphics::shadow_widget::WuiShadow;
+#[cfg(waterui_feature = "menu")]
 use crate::components::menu::rebuild_menu_popover;
 use crate::layout::proposal::{note_reported_axis, set_layout_priority, transparent_to_content};
+#[cfg(waterui_feature = "menu")]
 use crate::menu_shortcuts::arm_while_open;
-use crate::util::{ScopedCss, store_watcher_guard, subscribe_then_get};
+use crate::util::{ScopedCss, store_watcher_guard, store_watcher_guards, subscribe_then_get};
 
 pub(crate) const CSS_CLASS_DYNAMIC_RANGE_SDR: &str = "waterui-dynamic-range-sdr";
 pub(crate) const CSS_CLASS_DYNAMIC_RANGE_HDR: &str = "waterui-dynamic-range-hdr";
@@ -87,6 +85,12 @@ const FOCUS_ANCHOR_DATA_KEY: &str = "waterui_focus_anchor";
 const FOCUS_REQUEST_PENDING_DATA_KEY: &str = "waterui_focus_request_pending";
 const FOCUS_MAP_HANDLER_INSTALLED_DATA_KEY: &str = "waterui_focus_map_handler_installed";
 const RETAIN_DATA_KEY: &str = "waterui-retain-metadata";
+
+const GTK_METADATA_CSS_PRIORITY: u32 = gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION;
+const CSS_CLASS_BORDER: &str = "waterui-metadata-border";
+const CSS_CLASS_SCALE: &str = "waterui-metadata-scale";
+const CSS_CLASS_ROTATION: &str = "waterui-metadata-rotation";
+const CSS_CLASS_OFFSET: &str = "waterui-metadata-offset";
 
 fn gtk_accessibility_role(role: &AccessibilityRole) -> gtk4::AccessibleRole {
     match role {
@@ -120,7 +124,7 @@ fn gtk_accessibility_role(role: &AccessibilityRole) -> gtk4::AccessibleRole {
         AccessibilityRole::Combobox => gtk4::AccessibleRole::ComboBox,
         AccessibilityRole::Option => gtk4::AccessibleRole::Option,
         AccessibilityRole::Group => gtk4::AccessibleRole::Group,
-        _ => panic!("unsupported accessibility role in GTK backend"),
+        _ => gtk4::AccessibleRole::Generic,
     }
 }
 
@@ -132,12 +136,6 @@ fn apply_gtk_accessibility_state(widget: &Widget, state: &AccessibilityState) {
         gtk4::accessible::State::Busy(state.is_busy()),
         gtk4::accessible::State::Hidden(state.is_hidden()),
     ]);
-    // `GtkAccessibleTristate` has no "unset" member: false/true/mixed are the
-    // only values the state can hold. A view that is not checkable expresses
-    // that by the state being absent, which is `gtk_accessible_reset_state`.
-    // Resetting rather than skipping matters because widgets are reused: a row
-    // that was checked and is now plain must lose the attribute, not keep a
-    // stale one.
     match state.checked_state() {
         None => widget.reset_state(gtk4::AccessibleState::Checked),
         Some(checked) => {
@@ -193,11 +191,6 @@ pub(crate) fn mark_focus_anchor(widget: &impl IsA<Widget>) {
 }
 
 /// Whether `anchor` or one of its descendants holds keyboard focus.
-///
-/// Composite widgets delegate focus to an inner widget — `gtk4::Entry`
-/// forwards `grab_focus` to its private `GtkText`, so `has_focus` never turns
-/// true on the entry itself. `FOCUS_WITHIN` covers both the direct and the
-/// delegated case.
 fn anchor_holds_focus(anchor: &Widget) -> bool {
     anchor
         .state_flags()
@@ -338,56 +331,11 @@ fn clear_focus(anchor: &Widget) {
     root.set_focus(None::<&Widget>);
 }
 
-/// Context passed to component renderers.
-///
-/// Only [`GtkRenderer::render`] and [`GtkRenderer::render_any`] construct
-/// this, always from a live `&mut GtkRenderer` immediately before a
-/// synchronous dispatch, so the pointer is never null and outlives every
-/// handler invocation it is passed to.
-#[derive(Debug, Clone)]
-pub struct RenderContext {
-    /// Reference to the renderer for recursive rendering.
-    /// This is a raw pointer because we can't have self-referential borrows.
-    renderer_ptr: *mut GtkRenderer,
-}
-
-impl RenderContext {
-    /// Creates a context with a renderer reference.
-    const fn with_renderer(renderer: &mut GtkRenderer) -> Self {
-        Self {
-            renderer_ptr: std::ptr::from_mut::<GtkRenderer>(renderer),
-        }
-    }
-
-    /// Gets a mutable reference to the renderer.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure the renderer pointer is valid.
-    #[allow(
-        clippy::mut_from_ref,
-        reason = "RenderContext is a raw-pointer handle threaded through GTK callbacks; \
-                  the caller upholds exclusivity, which the signature cannot express"
-    )]
-    pub(crate) unsafe fn renderer(&self) -> &mut GtkRenderer {
-        // SAFETY: Caller guarantees the renderer pointer is initialized and valid.
-        unsafe { &mut *self.renderer_ptr }
-    }
-}
-
-const GTK_METADATA_CSS_PRIORITY: u32 = gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION;
-const CSS_CLASS_BORDER: &str = "waterui-metadata-border";
-const CSS_CLASS_SCALE: &str = "waterui-metadata-scale";
-const CSS_CLASS_ROTATION: &str = "waterui-metadata-rotation";
-const CSS_CLASS_OFFSET: &str = "waterui-metadata-offset";
-
 fn wrap_for_metadata(child: &Widget) -> gtk4::Box {
     let wrapper = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     wrapper.set_halign(Align::Fill);
     wrapper.set_valign(Align::Fill);
     wrapper.append(child);
-    // The box exists only to carry the metadata's GTK realization; layout-wise
-    // it *is* the content, so every layout channel reads through to it.
     transparent_to_content(wrapper.upcast_ref(), child);
     wrapper
 }
@@ -438,7 +386,7 @@ fn apply_border_css(
     ));
 }
 
-fn apply_scale_css(css: &ScopedCss, x: f32, y: f32, anchor: waterui::style::Anchor) {
+fn apply_scale_css(css: &ScopedCss, x: f32, y: f32, anchor: waterui_shape::style::Anchor) {
     let origin_x = anchor.x * 100.0;
     let origin_y = anchor.y * 100.0;
     css.set_declarations(&format!(
@@ -446,7 +394,7 @@ fn apply_scale_css(css: &ScopedCss, x: f32, y: f32, anchor: waterui::style::Anch
     ));
 }
 
-fn apply_rotation_css(css: &ScopedCss, angle_degrees: f32, anchor: waterui::style::Anchor) {
+fn apply_rotation_css(css: &ScopedCss, angle_degrees: f32, anchor: waterui_shape::style::Anchor) {
     let origin_x = anchor.x * 100.0;
     let origin_y = anchor.y * 100.0;
     css.set_declarations(&format!(
@@ -458,18 +406,10 @@ fn apply_offset_css(css: &ScopedCss, x: f32, y: f32) {
     css.set_declarations(&format!("transform: translate({x:.2}px, {y:.2}px);"));
 }
 
-/// MIME type an in-process drag puts on the wire. The value has no pasteboard
-/// form; the real payload lives in `DRAG_PAYLOADS` behind the `GdkDrag`, so the
-/// bytes only exist to give same-process drop targets a format to match.
+/// MIME type an in-process drag puts on the wire.
 const IN_PROCESS_DRAG_MIME: &str = "application/x-waterui-in-process";
 
 thread_local! {
-    /// The typed payload behind each `DragSource` this process started, keyed
-    /// by its `GdkDrag`. GTK hands drop targets a value deserialized from MIME
-    /// data, which cannot carry an arbitrary `Transferable`; for a local drag
-    /// the destination takes the payload from here instead, so every
-    /// `TransferKind` — `InProcess` included — matches the destination's
-    /// accepted kind exactly.
     static DRAG_PAYLOADS: RefCell<HashMap<gdk4::Drag, DragPayload>> =
         RefCell::new(HashMap::new());
 }
@@ -486,8 +426,6 @@ fn unregister_drag_payload(drag: &gdk4::Drag) {
     });
 }
 
-/// The typed payload a `DragSource` in this process attached to `drop`'s drag,
-/// if the drag is local and originated from a `WaterUI` source.
 fn local_drag_payload(drop: &gdk4::Drop) -> Option<DragPayload> {
     let drag = drop.drag()?;
     DRAG_PAYLOADS.with(|payloads| payloads.borrow().get(&drag).cloned())
@@ -524,10 +462,6 @@ fn drag_content_provider(payload: &DragPayload) -> gdk4::ContentProvider {
     }
 }
 
-/// The MIME types a foreign drag offers that a destination of `kind` can turn
-/// into its payload. GTK only reports the drop's `DropTarget` `GTypes` through,
-/// so this list is the backend's half of that gate: a kind accepts a foreign
-/// drag exactly when the formats can deliver it.
 fn remote_drop_mime_matches(formats: &gdk4::ContentFormats, kind: TransferKind) -> bool {
     const TEXT_MIMES: &[&str] = &[
         "text/plain;charset=utf-8",
@@ -548,15 +482,10 @@ fn remote_drop_mime_matches(formats: &gdk4::ContentFormats, kind: TransferKind) 
                     .any(|mime| formats.contain_mime_type(mime))
         }
         TransferKind::Files => formats.contain_mime_type("text/uri-list"),
-        // `InProcess` values never reach the pasteboard: a foreign drag can
-        // never produce one. Local drags are answered from `DRAG_PAYLOADS`.
         TransferKind::InProcess(_) => false,
     }
 }
 
-/// Whether the destination accepts this drop: exactly by payload kind when the
-/// drag is a local `WaterUI` one (its typed payload is registered by `GdkDrag`),
-/// and by MIME offer for a foreign drag.
 fn drop_destination_accepts(drop: &gdk4::Drop, destination: &DropDestination) -> bool {
     local_drag_payload(drop).map_or_else(
         || remote_drop_mime_matches(&drop.formats(), destination.accepted_kind()),
@@ -585,9 +514,6 @@ fn drop_value_urls(value: &glib::Value) -> Option<Vec<Url>> {
     )
 }
 
-/// Builds the payload a foreign drop delivers to a destination accepting
-/// `kind`, from the value GTK deserialized. Returns `None` when the value
-/// cannot carry that kind — the destination is then not delivered to.
 fn payload_from_drop_value(value: &glib::Value, kind: TransferKind) -> Option<DragPayload> {
     match kind {
         TransferKind::Text => {
@@ -613,33 +539,22 @@ fn payload_from_drop_value(value: &glib::Value, kind: TransferKind) -> Option<Dr
                         .collect()
                 })
             })?;
-            // `Files` is a list of `file://` URLs; a foreign drop cannot be
-            // inspected before it lands, so non-file entries are dropped here.
             let urls: Vec<Url> = urls
                 .into_iter()
                 .filter(|url| url.is_absolute() && url.scheme() == Some("file"))
                 .collect();
             (!urls.is_empty()).then(|| DragPayload::new(Files::new(urls)))
         }
-        // `InProcess` payloads are delivered from `DRAG_PAYLOADS`, never from
-        // a deserialized value.
         TransferKind::InProcess(_) => None,
     }
 }
 
 fn call_boxed_action(action: &Rc<RefCell<BoxedAction<()>>>, env: &Environment) {
     if let Ok(mut handler) = action.try_borrow_mut() {
-        (**handler)(env);
+        (**handler)(env).report_extraction();
     }
 }
 
-/// The button a `GtkGestureSingle` sequence runs on, in `WaterUI` terms. GDK
-/// numbers the primary button 1, middle 2, secondary 3 and the side buttons
-/// 4 and 5 (back, forward), as `surface_pointer_button` in
-/// `browser_input.rs` does. `GtkGestureSingle`'s `button` property selects a
-/// single button rather than a mask, so the controllers below listen on 0
-/// (any) and the `buttons` set filters each press; buttons outside the five
-/// the framework names never satisfy it.
 const fn gesture_pointer_button(gtk_button: u32) -> Option<PointerButton> {
     match gtk_button {
         1 => Some(PointerButton::Primary),
@@ -663,23 +578,22 @@ const fn gesture_pointer_button(gtk_button: u32) -> Option<PointerButton> {
 )]
 fn install_gesture_observer(
     widget: &Widget,
-    gesture: waterui::gesture::Gesture,
+    gesture: waterui_interaction::gesture::Gesture,
     action: Rc<RefCell<BoxedAction<()>>>,
     env: Environment,
 ) {
-    use waterui::gesture::{
-        DragEvent, Gesture, GesturePhase, GesturePoint, LongPressEvent, MagnificationEvent,
-        RotationEvent, TapEvent,
+    use waterui_interaction::gesture::{
+        DragEvent, Gesture, GesturePhase, LongPressEvent, MagnificationEvent, RotationEvent,
+        TapEvent,
     };
 
     match gesture {
         Gesture::Tap(tap) => {
             let click = gtk4::GestureClick::new();
-            // 0 listens on every button; the mask filters each press.
             click.set_button(0);
             click.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            let required_count = tap.count;
-            let buttons = tap.buttons;
+            let required_count = tap.count().get();
+            let buttons = tap.get_buttons();
             let env_for_handler = env;
             let action_for_handler = action.clone();
             click.connect_pressed(move |gesture, n_press, x, y| {
@@ -692,11 +606,8 @@ fn install_gesture_observer(
                     return;
                 }
                 if n_press as u32 >= required_count {
-                    let tap_event = TapEvent {
-                        location: GesturePoint::new(x as f32, y as f32),
-                        count: n_press as u32,
-                        button,
-                    };
+                    let tap_event =
+                        TapEvent::new(Point::new(x as f32, y as f32), n_press as u32, button);
                     let mut local_env = env_for_handler.clone();
                     local_env.insert(tap_event);
                     call_boxed_action(&action_for_handler, &local_env);
@@ -708,12 +619,14 @@ fn install_gesture_observer(
         Gesture::LongPress(long_press) => {
             let press = gtk4::GestureLongPress::new();
             press.set_button(0);
-            press.set_delay_factor(f64::from(long_press.duration) / 500.0);
+            let duration = long_press
+                .get_minimum_duration()
+                .unwrap_or_else(|| Duration::from_millis(500));
+            press.set_delay_factor(duration.as_secs_f64() / 0.5);
             press.set_propagation_phase(gtk4::PropagationPhase::Capture);
             let env_for_handler = env;
             let action_for_handler = action.clone();
-            let duration = long_press.duration;
-            let buttons = long_press.buttons;
+            let buttons = long_press.get_buttons();
             press.connect_pressed(move |gesture, x, y| {
                 let Some(button) = gesture_pointer_button(gesture.current_button()) else {
                     gesture.set_state(gtk4::EventSequenceState::Denied);
@@ -723,11 +636,7 @@ fn install_gesture_observer(
                     gesture.set_state(gtk4::EventSequenceState::Denied);
                     return;
                 }
-                let event = LongPressEvent {
-                    location: GesturePoint::new(x as f32, y as f32),
-                    duration: duration as f32,
-                    button,
-                };
+                let event = LongPressEvent::new(Point::new(x as f32, y as f32), duration, button);
                 let mut local_env = env_for_handler.clone();
                 local_env.insert(event);
                 call_boxed_action(&action_for_handler, &local_env);
@@ -739,8 +648,8 @@ fn install_gesture_observer(
             let drag_gesture = gtk4::GestureDrag::new();
             drag_gesture.set_button(0);
             drag_gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            let min_distance = drag.min_distance;
-            let buttons = drag.buttons;
+            let min_distance = drag.min_distance();
+            let buttons = drag.get_buttons();
             let drag_button = Rc::new(Cell::new(None));
             let drag_started = Rc::new(RefCell::new(false));
             {
@@ -761,13 +670,13 @@ fn install_gesture_observer(
                         return;
                     }
                     drag_button.set(Some(button));
-                    let event = DragEvent {
-                        phase: GesturePhase::Started,
-                        location: GesturePoint::new(x as f32, y as f32),
-                        translation: GesturePoint::new(0.0, 0.0),
-                        velocity: GesturePoint::new(0.0, 0.0),
+                    let event = DragEvent::new(
+                        GesturePhase::Started,
+                        Point::new(x as f32, y as f32),
+                        Point::new(0.0, 0.0),
+                        Point::new(0.0, 0.0),
                         button,
-                    };
+                    );
                     let mut local_env = env_for_handler.clone();
                     local_env.insert(event);
                     call_boxed_action(&action_for_handler, &local_env);
@@ -789,16 +698,13 @@ fn install_gesture_observer(
                     }
                     *drag_started.borrow_mut() = true;
                     let start = gesture.start_point().unwrap_or((0.0, 0.0));
-                    let event = DragEvent {
-                        phase: GesturePhase::Updated,
-                        location: GesturePoint::new(
-                            (start.0 + offset_x) as f32,
-                            (start.1 + offset_y) as f32,
-                        ),
-                        translation: GesturePoint::new(offset_x as f32, offset_y as f32),
-                        velocity: GesturePoint::new(0.0, 0.0),
+                    let event = DragEvent::new(
+                        GesturePhase::Updated,
+                        Point::new((start.0 + offset_x) as f32, (start.1 + offset_y) as f32),
+                        Point::new(offset_x as f32, offset_y as f32),
+                        Point::new(0.0, 0.0),
                         button,
-                    };
+                    );
                     let mut local_env = env_for_handler.clone();
                     local_env.insert(event);
                     call_boxed_action(&action_for_handler, &local_env);
@@ -815,16 +721,13 @@ fn install_gesture_observer(
                         return;
                     }
                     let start = gesture.start_point().unwrap_or((0.0, 0.0));
-                    let event = DragEvent {
-                        phase: GesturePhase::Ended,
-                        location: GesturePoint::new(
-                            (start.0 + offset_x) as f32,
-                            (start.1 + offset_y) as f32,
-                        ),
-                        translation: GesturePoint::new(offset_x as f32, offset_y as f32),
-                        velocity: GesturePoint::new(0.0, 0.0),
+                    let event = DragEvent::new(
+                        GesturePhase::Ended,
+                        Point::new((start.0 + offset_x) as f32, (start.1 + offset_y) as f32),
+                        Point::new(offset_x as f32, offset_y as f32),
+                        Point::new(0.0, 0.0),
                         button,
-                    };
+                    );
                     let mut local_env = env_for_handler.clone();
                     local_env.insert(event);
                     call_boxed_action(&action_for_handler, &local_env);
@@ -838,15 +741,11 @@ fn install_gesture_observer(
             let action_for_handler = action.clone();
             zoom.connect_scale_changed(move |gesture, scale| {
                 let center = gesture.bounding_box().map_or_else(
-                    || GesturePoint::new(0.0, 0.0),
-                    |bbox| GesturePoint::new(bbox.x() as f32, bbox.y() as f32),
+                    || Point::new(0.0, 0.0),
+                    |bbox| Point::new(bbox.x() as f32, bbox.y() as f32),
                 );
-                let event = MagnificationEvent {
-                    phase: GesturePhase::Updated,
-                    center,
-                    scale: scale as f32,
-                    velocity: 0.0,
-                };
+                let event =
+                    MagnificationEvent::new(GesturePhase::Updated, center, scale as f32, 0.0);
                 let mut local_env = env_for_handler.clone();
                 local_env.insert(event);
                 call_boxed_action(&action_for_handler, &local_env);
@@ -860,16 +759,15 @@ fn install_gesture_observer(
             let action_for_handler = action.clone();
             rotate.connect_angle_changed(move |gesture, angle, _delta| {
                 let center = gesture.bounding_box().map_or_else(
-                    || GesturePoint::new(0.0, 0.0),
-                    |bbox| GesturePoint::new(bbox.x() as f32, bbox.y() as f32),
+                    || Point::new(0.0, 0.0),
+                    |bbox| Point::new(bbox.x() as f32, bbox.y() as f32),
                 );
-                let event = RotationEvent {
-                    phase: GesturePhase::Updated,
+                let event = RotationEvent::new(
+                    GesturePhase::Updated,
                     center,
-                    angle: angle as f32,
-                    // GTK reports no angular velocity, matching the zoom gesture.
-                    velocity: 0.0,
-                };
+                    Angle::radians(angle as f32),
+                    0.0,
+                );
                 let mut local_env = env_for_handler.clone();
                 local_env.insert(event);
                 call_boxed_action(&action_for_handler, &local_env);
@@ -883,16 +781,18 @@ fn install_gesture_observer(
                 let armed = armed.clone();
                 move |_env: &Environment| {
                     *armed.borrow_mut() = true;
+                    Ok(())
                 }
             })));
             let second_action: Rc<RefCell<BoxedAction<()>>> = Rc::new(RefCell::new(Box::new({
                 let chained_action = action.clone();
                 move |env: &Environment| {
                     if !*armed.borrow() {
-                        return;
+                        return Ok(());
                     }
                     *armed.borrow_mut() = false;
                     call_boxed_action(&chained_action, env);
+                    Ok(())
                 }
             })));
             install_gesture_observer(widget, then.first().clone(), first_action, env.clone());
@@ -919,19 +819,21 @@ fn install_gesture_observer(
                     glib::idle_add_local_once(move || {
                         *consumed.borrow_mut() = false;
                     });
+                    Ok(())
                 }
             })));
             let second_action: Rc<RefCell<BoxedAction<()>>> = Rc::new(RefCell::new(Box::new({
                 let shared_action = action.clone();
                 move |env: &Environment| {
                     if *consumed.borrow() {
-                        return;
+                        return Ok(());
                     }
                     call_boxed_action(&shared_action, env);
                     let consumed = consumed.clone();
                     glib::idle_add_local_once(move || {
                         *consumed.borrow_mut() = false;
                     });
+                    Ok(())
                 }
             })));
             install_gesture_observer(widget, exclusive.first().clone(), first_action, env.clone());
@@ -941,54 +843,57 @@ fn install_gesture_observer(
     }
 }
 
-/// GTK renderer that converts `WaterUI` views to GTK widgets.
-#[derive(Debug)]
+/// Offscreen renderer placeholder for `waterui-gtk`.
+#[cfg(waterui_feature = "capture")]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GtkOffscreenRenderer;
+
+#[cfg(waterui_feature = "capture")]
+impl waterui::ViewRenderer for GtkOffscreenRenderer {
+    fn render_to_rgba<V: View>(
+        &self,
+        _view: V,
+        _env: &Environment,
+        _request: waterui::RenderRequest,
+    ) -> impl core::future::Future<Output = Result<waterui::RenderResult, waterui::RenderError>>
+    {
+        core::future::ready(Err(waterui::RenderError::Host(String::from(
+            "offscreen capture is not yet implemented for waterui-gtk",
+        ))))
+    }
+}
+
+/// GTK renderer that realizes `WaterUI` views as GTK4 widgets through [`NativeBackend`].
+#[derive(Debug, Clone)]
 pub struct GtkRenderer {
-    dispatcher: ViewDispatcher<(), RenderContext, Widget>,
     /// Stretch axis of the leaf view currently being resolved, as observed by
-    /// the first non-transparent handler on the dispatch chain. Containers
-    /// probe it through [`render_any_with_axis`](Self::render_any_with_axis):
-    /// `View::stretch_axis` on a composite view reports the default `None`
-    /// before `body()` expansion, so the axis must be read where dispatch
-    /// actually lands — inside the leaf handler — and transparent wrappers
-    /// (`Metadata<T>`, `IgnorableMetadata<T>`) must let their content's leaf
-    /// answer instead.
-    leaf_axis: Cell<Option<StretchAxis>>,
+    /// the first non-transparent handler on the realization chain. Containers
+    /// probe it through [`render_child_with_axis`](Self::render_child_with_axis)
+    /// and [`render_any_with_axis`](Self::render_any_with_axis); transparent
+    /// metadata wrappers let their content's leaf answer instead.
+    leaf_axis: Rc<Cell<Option<StretchAxis>>>,
 }
 
 impl GtkRenderer {
-    /// Creates a new GTK renderer with all component handlers registered.
+    /// Creates a new GTK renderer.
     #[must_use]
     pub fn new() -> Self {
-        let mut dispatcher = ViewDispatcher::new();
-
-        // Register component handlers
-        Self::register_components(&mut dispatcher);
-
         Self {
-            dispatcher,
-            leaf_axis: Cell::new(None),
+            leaf_axis: Rc::new(Cell::new(None)),
         }
     }
 
     /// Renders a view to a GTK widget.
     pub fn render<V: View>(&mut self, view: V, env: &Environment) -> Widget {
-        let ctx = RenderContext::with_renderer(self);
-        self.dispatcher.dispatch(view, env, ctx)
+        Realize::child(self, view, env, ())
     }
 
     /// Renders an `AnyView` to a GTK widget.
     pub fn render_any(&mut self, view: AnyView, env: &Environment) -> Widget {
-        let ctx = RenderContext::with_renderer(self);
-        self.dispatcher.dispatch(view, env, ctx)
+        Realize::child(self, view, env, ())
     }
 
     /// Renders `view` and reports the resolved leaf's [`StretchAxis`].
-    ///
-    /// The probe is saved and restored around the render so nested container
-    /// renders inside a handler do not disturb an in-flight outer probe.
-    /// `None` left by an entirely transparent-but-handlerless chain means the
-    /// default, content-sized [`StretchAxis::None`].
     pub fn render_any_with_axis(
         &mut self,
         view: AnyView,
@@ -997,1003 +902,1924 @@ impl GtkRenderer {
         let prev = self.leaf_axis.replace(None);
         let widget = self.render_any(view, env);
         let axis = self.leaf_axis.replace(prev).unwrap_or(StretchAxis::None);
-        // Record the resolved axis on the widget itself: `SubView` wrappers
-        // built over it report through the marker, and a live provider can
-        // still override it when the content's claim changes.
         note_reported_axis(&widget, axis);
         (widget, axis)
     }
 
-    fn register_components(dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>) {
-        // Register Native<T> wrapped components
-        Self::register_native::<TextConfig>(dispatcher);
-        Self::register_native::<Spacer>(dispatcher);
-        Self::register_native::<FixedContainer>(dispatcher);
-        Self::register_native::<LazyContainer>(dispatcher);
-        Self::register_native::<BadgeConfig>(dispatcher);
-        Self::register_native::<ButtonConfig>(dispatcher);
-        Self::register_native::<ToggleConfig>(dispatcher);
-        Self::register_native::<SliderConfig>(dispatcher);
-        Self::register_native::<ResolvedTextFieldConfig>(dispatcher);
-        Self::register_native::<ProgressConfig>(dispatcher);
-        Self::register_native::<StepperConfig>(dispatcher);
-        Self::register_native::<ScrollView>(dispatcher);
-        Self::register_native::<TabsLayout>(dispatcher);
-        Self::register_native::<ListConfig>(dispatcher);
-        Self::register_native::<SecureFieldConfig>(dispatcher);
-        Self::register_native::<PickerConfig>(dispatcher);
-        Self::register_native::<DatePickerConfig>(dispatcher);
-        Self::register_native::<MultiDatePickerConfig>(dispatcher);
-        Self::register_native::<ColorPickerConfig>(dispatcher);
-        Self::register_native::<ResolvedMenu>(dispatcher);
-        Self::register_native::<SystemIcon>(dispatcher);
-        #[cfg(feature = "webview-system")]
-        Self::register_native::<WebView>(dispatcher);
-        Self::register_native::<Color>(dispatcher);
-        Self::register_native::<Gradient>(dispatcher);
-        Self::register_native::<ResolvedShape>(dispatcher);
-        Self::register_native::<Picture>(dispatcher);
-
-        // Register Dynamic for reactive content
-        Self::register::<Native<Dynamic>>(dispatcher);
-
-        // Register the GPU leaf views (rendered producers, retained
-        // scenes, submitted external frames) and the filtered-subtree leaf.
-        Self::register_native::<GpuContentView>(dispatcher);
-        Self::register_native::<SceneView>(dispatcher);
-        Self::register_native::<ExternalFrameView>(dispatcher);
-        Self::register_native::<FilteredView>(dispatcher);
-
-        // Register views that implement View directly
-        Self::register::<Divider>(dispatcher);
-        Self::register::<NavigationView>(dispatcher);
-        Self::register::<NavigationStack<(), ()>>(dispatcher);
-        Self::register::<NavigationSplitLayout>(dispatcher);
-
-        // Register metadata handlers
-        Self::register_metadata_handlers(dispatcher);
-
-        // Register Str directly (before it wraps into Native<Str>)
-        Self::register_str_handler(dispatcher);
-
-        // Register unit type () as empty widget
-        Self::register_unit_handler(dispatcher);
+    /// Realizes a child slot to a GTK widget.
+    pub(crate) fn render_child<C: ChildView<Self>>(
+        &mut self,
+        child: C,
+        env: &Environment,
+    ) -> Widget {
+        child.realize(self, env, ())
     }
 
-    /// Registers a handler for `Str` that renders it as a GTK Label.
-    fn register_str_handler(dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>) {
-        Self::register_with_renderer::<Str>(dispatcher, |_renderer, s, _env| {
-            let label = gtk4::Label::new(Some(s.as_str()));
-            // Let text maintain natural width - layout system handles sizing
-            label.upcast()
-        });
+    /// Realizes a child slot and reports the resolved leaf's [`StretchAxis`].
+    pub(crate) fn render_child_with_axis<C: ChildView<Self>>(
+        &mut self,
+        child: C,
+        env: &Environment,
+    ) -> (Widget, StretchAxis) {
+        let prev = self.leaf_axis.replace(None);
+        let widget = child.realize(self, env, ());
+        let axis = self.leaf_axis.replace(prev).unwrap_or(StretchAxis::None);
+        note_reported_axis(&widget, axis);
+        (widget, axis)
     }
 
-    /// Registers a handler for unit type `()` as an empty widget.
-    fn register_unit_handler(dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>) {
-        Self::register_with_renderer::<Native<()>>(dispatcher, |_renderer, _unit, _env| {
-            // Return an empty widget (invisible box with no children)
-            let empty = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            empty.set_visible(false);
-            empty.upcast()
-        });
-    }
-
-    /// Registers handlers for metadata wrapper views.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "GTK widget geometry is integer pixels while WaterUI layout is f32"
-    )]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one cohesive widget-construction pass; splitting it would scatter GTK setup order"
-    )]
-    fn register_metadata_handlers(dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>) {
-        use waterui::component::focus::Focused;
-        use waterui::filter::Opacity;
-        use waterui::gesture::GestureObserver;
-        use waterui::style::Shadow;
-
-        // Metadata<Environment> - use provided environment for subtree
-        Self::register_transparent::<Metadata<Environment>>(
-            dispatcher,
-            |renderer, metadata, _env| renderer.render_any(metadata.content, &metadata.value),
-        );
-
-        // Metadata<Retain> - keep retained value alive for the widget lifetime
-        Self::register_transparent::<Metadata<Retain>>(dispatcher, |renderer, metadata, env| {
-            let widget = renderer.render_any(metadata.content, env);
-            // SAFETY: `RETAIN_DATA_KEY` is written here only and never read
-            // back; the value is stored purely so the widget's destruction
-            // drops it, and widget data lives on the GTK main thread.
-            unsafe { widget.set_data(RETAIN_DATA_KEY, metadata.value) };
-            widget
-        });
-
-        // Metadata<LifeCycleHook> - invoke hook on appear/disappear
-        Self::register_transparent::<Metadata<LifeCycleHook>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                match metadata.value.lifecycle() {
-                    LifeCycle::Appear => {
-                        let mut hook = Some(metadata.value);
-                        let env = env.clone();
-                        glib::idle_add_local_once(move || {
-                            if let Some(hook) = hook.take() {
-                                hook.handle(&env);
-                            }
-                        });
-                    }
-                    LifeCycle::Disappear => {
-                        let hook = Rc::new(RefCell::new(Some(metadata.value)));
-                        let env = env.clone();
-                        widget.connect_unrealize(move |_| {
-                            if let Some(hook) = hook.borrow_mut().take() {
-                                hook.handle(&env);
-                            }
-                        });
-                    }
-                    _ => panic!("unsupported LifeCycle variant on GTK backend"),
-                }
-                widget
-            },
-        );
-
-        // Metadata<Opacity> - apply opacity via GTK widget opacity
-        Self::register_transparent::<Metadata<Opacity>>(dispatcher, |renderer, metadata, env| {
-            let widget = renderer.render_any(metadata.content, env);
-            let alpha = metadata.value.value;
-            let (initial, guard) = subscribe_then_get(&alpha, {
-                let widget = widget.clone();
-                move |ctx| {
-                    let alpha = ctx.into_value();
-                    let widget = widget.clone();
-                    glib::idle_add_local_once(move || {
-                        widget.set_opacity(f64::from(alpha));
-                    });
-                }
-            });
-            widget.set_opacity(f64::from(initial));
-            store_watcher_guard(&widget, Box::new(guard));
-            widget
-        });
-
-        // Metadata<Shadow> - outset-shadow node of the silhouette
-        Self::register_transparent::<Metadata<Shadow>>(dispatcher, |renderer, metadata, env| {
-            let content = renderer.render_any(metadata.content, env);
-            let shadow = metadata.value;
-            let to_rgba = |resolved| {
-                let (r, g, b, a) = crate::util::resolved_color_to_srgba_f64(resolved);
-                gdk4::RGBA::new(r as f32, g as f32, b as f32, a as f32)
-            };
-            let color_signal = shadow.color.resolve(env);
-            let weak = Rc::new(RefCell::new(
-                None::<glib::WeakRef<crate::components::graphics::shadow_widget::WuiShadow>>,
-            ));
-            let (initial, guard) = subscribe_then_get(&color_signal, {
-                let weak = weak.clone();
-                move |ctx| {
-                    let resolved = ctx.into_value();
-                    let weak = weak.clone();
-                    glib::idle_add_local_once(move || {
-                        if let Some(shadow) =
-                            weak.borrow().as_ref().and_then(glib::WeakRef::upgrade)
-                        {
-                            shadow.set_color(to_rgba(resolved));
-                        }
-                    });
-                }
-            });
-            let wrapper = crate::components::graphics::shadow_widget::WuiShadow::new(
-                shadow.silhouette.kind(),
-                shadow.silhouette.commands(),
-                shadow.offset.x,
-                shadow.offset.y,
-                shadow.radius,
-                to_rgba(initial),
-                &content,
-            );
-            *weak.borrow_mut() = Some(wrapper.downgrade());
-            store_watcher_guard(&wrapper, Box::new(guard));
-            wrapper.upcast()
-        });
-
-        // Metadata<Focused> - bridge focus state with GTK focus
-        Self::register_transparent::<Metadata<Focused>>(dispatcher, |renderer, metadata, env| {
-            let widget = renderer.render_any(metadata.content, env);
-            attach_focus_metadata(widget, &metadata.value.0)
-        });
-
-        // Metadata<Cursor> - update pointer cursor while hovering
-        Self::register_transparent::<Metadata<Cursor>>(dispatcher, |renderer, metadata, env| {
-            let widget = renderer.render_any(metadata.content, env);
-            widget.set_can_target(true);
-            let style_signal = metadata.value.style;
-            let hovered = Rc::new(Cell::new(false));
-            let style_state = Rc::new(Cell::new(None));
-            let (initial_style, guard) = subscribe_then_get(&style_signal, {
-                let style_state = style_state.clone();
-                let hovered = hovered.clone();
-                let widget = widget.clone();
-                move |ctx| {
-                    let style = ctx.into_value();
-                    style_state.set(Some(style));
-                    if hovered.get() {
-                        let widget = widget.clone();
-                        glib::idle_add_local_once(move || {
-                            widget.set_cursor_from_name(Some(cursor_style_to_gtk_name(style)));
-                        });
-                    }
-                }
-            });
-            style_state.set(Some(initial_style));
-            let motion = gtk4::EventControllerMotion::new();
-            {
-                let hovered = hovered.clone();
-                let widget = widget.clone();
-                motion.connect_enter(move |_, _, _| {
-                    hovered.set(true);
-                    let style = style_state
-                        .get()
-                        .expect("GTK cursor signal must be initialized before pointer entry");
-                    widget.set_cursor_from_name(Some(cursor_style_to_gtk_name(style)));
-                });
-            }
-            {
-                let widget = widget.clone();
-                motion.connect_leave(move |_| {
-                    hovered.set(false);
-                    widget.set_cursor_from_name(None);
-                });
-            }
-            widget.add_controller(motion);
-            store_watcher_guard(&widget, Box::new(guard));
-            widget
-        });
-
-        // Metadata<Border> - apply CSS border to a wrapper
-        Self::register_transparent::<Metadata<Border>>(dispatcher, |renderer, metadata, env| {
-            let content = renderer.render_any(metadata.content, env);
-            let wrapper = wrap_for_metadata(&content);
-            let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_BORDER);
-            let border = metadata.value;
-            let color_signal = border.color.resolve(env);
-            let (initial, guard) = subscribe_then_get(&color_signal, {
-                let scoped_css = scoped_css.clone();
-                move |ctx| {
-                    let resolved = ctx.into_value();
-                    let scoped_css = scoped_css.clone();
-                    glib::idle_add_local_once(move || {
-                        apply_border_css(
-                            &scoped_css,
-                            resolved,
-                            border.width,
-                            border.corner_radius,
-                            border.edges,
-                        );
-                    });
-                }
-            });
-            apply_border_css(
-                &scoped_css,
-                initial,
-                border.width,
-                border.corner_radius,
-                border.edges,
-            );
-            store_watcher_guard(&wrapper, Box::new(guard));
-            wrapper.upcast()
-        });
-
-        // Metadata<Scale> - visual scale transform wrapper
-        Self::register_transparent::<Metadata<Scale>>(dispatcher, |renderer, metadata, env| {
-            let content = renderer.render_any(metadata.content, env);
-            let wrapper = wrap_for_metadata(&content);
-            let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_SCALE);
-            let scale = metadata.value;
-            let values = Rc::new(ReactiveAxisPair::default());
-            let (initial_x, x_guard) = subscribe_then_get(&scale.x, {
-                let scoped_css = scoped_css.clone();
-                let values = values.clone();
-                move |ctx| {
-                    values.update_x(ctx.into_value());
-                    if let Some((x, y)) = values.values() {
-                        let scoped_css = scoped_css.clone();
-                        glib::idle_add_local_once(move || {
-                            apply_scale_css(&scoped_css, x, y, scale.anchor);
-                        });
-                    }
-                }
-            });
-            values.update_x(initial_x);
-            let (initial_y, y_guard) = subscribe_then_get(&scale.y, {
-                let scoped_css = scoped_css.clone();
-                let values = values.clone();
-                move |ctx| {
-                    values.update_y(ctx.into_value());
-                    if let Some((x, y)) = values.values() {
-                        let scoped_css = scoped_css.clone();
-                        glib::idle_add_local_once(move || {
-                            apply_scale_css(&scoped_css, x, y, scale.anchor);
-                        });
-                    }
-                }
-            });
-            values.update_y(initial_y);
-            let (x, y) = values
-                .values()
-                .expect("GTK scale signals must be initialized after subscription");
-            apply_scale_css(&scoped_css, x, y, scale.anchor);
-            crate::util::store_watcher_guards(&wrapper, vec![Box::new(x_guard), Box::new(y_guard)]);
-            wrapper.upcast()
-        });
-
-        // Metadata<Rotation> - visual rotation transform wrapper
-        Self::register_transparent::<Metadata<Rotation>>(dispatcher, |renderer, metadata, env| {
-            let content = renderer.render_any(metadata.content, env);
-            let wrapper = wrap_for_metadata(&content);
-            let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_ROTATION);
-            let rotation = metadata.value;
-            let (initial, guard) = subscribe_then_get(&rotation.angle, {
-                let scoped_css = scoped_css.clone();
-                move |ctx| {
-                    let angle = ctx.into_value();
-                    let scoped_css = scoped_css.clone();
-                    glib::idle_add_local_once(move || {
-                        apply_rotation_css(&scoped_css, angle, rotation.anchor);
-                    });
-                }
-            });
-            apply_rotation_css(&scoped_css, initial, rotation.anchor);
-            store_watcher_guard(&wrapper, Box::new(guard));
-            wrapper.upcast()
-        });
-
-        // Metadata<Offset> - visual translate transform wrapper
-        Self::register_transparent::<Metadata<Offset>>(dispatcher, |renderer, metadata, env| {
-            let content = renderer.render_any(metadata.content, env);
-            let wrapper = wrap_for_metadata(&content);
-            let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_OFFSET);
-            let offset = metadata.value;
-            let values = Rc::new(ReactiveAxisPair::default());
-            let (initial_x, x_guard) = subscribe_then_get(&offset.x, {
-                let scoped_css = scoped_css.clone();
-                let values = values.clone();
-                move |ctx| {
-                    values.update_x(ctx.into_value());
-                    if let Some((x, y)) = values.values() {
-                        let scoped_css = scoped_css.clone();
-                        glib::idle_add_local_once(move || {
-                            apply_offset_css(&scoped_css, x, y);
-                        });
-                    }
-                }
-            });
-            values.update_x(initial_x);
-            let (initial_y, y_guard) = subscribe_then_get(&offset.y, {
-                let scoped_css = scoped_css.clone();
-                let values = values.clone();
-                move |ctx| {
-                    values.update_y(ctx.into_value());
-                    if let Some((x, y)) = values.values() {
-                        let scoped_css = scoped_css.clone();
-                        glib::idle_add_local_once(move || {
-                            apply_offset_css(&scoped_css, x, y);
-                        });
-                    }
-                }
-            });
-            values.update_y(initial_y);
-            let (x, y) = values
-                .values()
-                .expect("GTK offset signals must be initialized after subscription");
-            apply_offset_css(&scoped_css, x, y);
-            crate::util::store_watcher_guards(&wrapper, vec![Box::new(x_guard), Box::new(y_guard)]);
-            wrapper.upcast()
-        });
-
-        // Metadata<ClipShape> - clip content to a shape
-        Self::register_transparent::<Metadata<ClipShape>>(dispatcher, |renderer, metadata, env| {
-            let content = renderer.render_any(metadata.content, env);
-            // The clip resolves the shape's `ShapeKind` against the
-            // allocated size at snapshot time. CSS cannot: a percentage
-            // `border-radius` resolves per axis, so it turns every round
-            // corner on a non-square surface into an elliptical one (#157).
-            // The commands are only read for a custom path (#389).
-            WuiClipShape::new(metadata.value.kind(), metadata.value.commands(), &content).upcast()
-        });
-
-        // Metadata<Secure> - passthrough (GTK cannot enforce screenshot protection)
-        Self::register_passthrough_metadata::<Secure>(dispatcher);
-
-        Self::register_transparent::<Metadata<StandardDynamicRange>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let content = renderer.render_any(metadata.content, env);
-                let wrapper = wrap_for_metadata(&content);
-                wrapper.add_css_class(CSS_CLASS_DYNAMIC_RANGE_SDR);
-                wrapper.upcast()
-            },
-        );
-        Self::register_transparent::<Metadata<HighDynamicRange>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let content = renderer.render_any(metadata.content, env);
-                let wrapper = wrap_for_metadata(&content);
-                wrapper.add_css_class(CSS_CLASS_DYNAMIC_RANGE_HDR);
-                wrapper.upcast()
-            },
-        );
-
-        // Metadata<OnEvent> - handle hover events
-        Self::register_transparent::<Metadata<OnEvent>>(dispatcher, |renderer, metadata, env| {
-            let widget = renderer.render_any(metadata.content, env);
-            widget.set_can_target(true);
-            let expected = metadata.value.event();
-            let handler = Rc::new(RefCell::new(metadata.value));
-            let env = env.clone();
-            let motion = gtk4::EventControllerMotion::new();
-            match expected {
-                Event::HoverEnter => {
-                    let env = env;
-                    let handler = handler;
-                    motion.connect_enter(move |_, _, _| {
-                        if let Ok(mut on_event) = handler.try_borrow_mut() {
-                            on_event.handle(&env);
-                        }
-                    });
-                }
-                Event::HoverMove => {
-                    let env = env;
-                    let handler = handler;
-                    motion.connect_motion(move |_, x, y| {
-                        if let Ok(mut on_event) = handler.try_borrow_mut() {
-                            let hover_env = env.extending(HoverEvent::new(
-                                waterui_core::layout::Point::new(x as f32, y as f32),
-                            ));
-                            on_event.handle(&hover_env);
-                        }
-                    });
-                }
-                Event::HoverExit => {
-                    let env = env;
-                    let handler = handler;
-                    motion.connect_leave(move |_| {
-                        if let Ok(mut on_event) = handler.try_borrow_mut() {
-                            on_event.handle(&env);
-                        }
-                    });
-                }
-                _ => panic!("unsupported OnEvent variant on GTK backend"),
-            }
-            widget.add_controller(motion);
-            widget
-        });
-
-        // Metadata<OnKeyPress> - claim unconsumed keys as they bubble up
-        Self::register_transparent::<Metadata<OnKeyPress>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                let handler = Rc::new(RefCell::new(metadata.value));
-                let env = env.clone();
-                let keys = gtk4::EventControllerKey::new();
-                // Bubble phase: the controller sees a key press only after the
-                // focused descendant left it unconsumed, and each ancestor
-                // handles it nearest-first as the event climbs toward the
-                // toplevel. Stopping propagation ends the bubble.
-                keys.set_propagation_phase(gtk4::PropagationPhase::Bubble);
-                keys.connect_key_pressed(move |_, keyval, keycode, state| {
-                    let press = KeyPress {
-                        key: browser_input::surface_key(keyval),
-                        code: browser_input::surface_code(keycode),
-                        modifiers: browser_input::surface_modifiers(state),
-                        // GDK's key controller does not report auto-repeat.
-                        repeat: false,
-                    };
-                    if let Ok(mut handler) = handler.try_borrow_mut()
-                        && handler.handle(&env.extending(press)) == KeyHandling::Handled
-                    {
-                        return Propagation::Stop;
-                    }
-                    Propagation::Proceed
-                });
-                widget.add_controller(keys);
-                widget
-            },
-        );
-
-        // Metadata<GestureObserver> - attach gesture recognizers
-        Self::register_transparent::<Metadata<GestureObserver>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                widget.set_can_target(true);
-                let action = Rc::new(RefCell::new(metadata.value.action));
-                install_gesture_observer(&widget, metadata.value.gesture, action, env.clone());
-                widget
-            },
-        );
-
-        // Metadata<ResolvedContextMenu> - right-click popover menu
-        Self::register_transparent::<Metadata<ResolvedContextMenu>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                widget.set_can_target(true);
-                let items = metadata.value.items;
-                let popover_state: Rc<RefCell<Option<gtk4::Popover>>> = Rc::new(RefCell::new(None));
-                let click = gtk4::GestureClick::new();
-                click.set_button(3);
-                click.connect_pressed({
-                    let widget = widget.clone();
-                    let env = env.clone();
-                    let popover_state = popover_state;
-                    move |_, _, x, y| {
-                        let entries = items.snapshot();
-                        if entries.is_empty() {
-                            return;
-                        }
-                        if let Some(existing) = popover_state.borrow_mut().take() {
-                            existing.popdown();
-                            existing.unparent();
-                        }
-                        let popover = gtk4::Popover::new();
-                        popover.set_has_arrow(true);
-                        popover.set_parent(&widget);
-                        popover
-                            .set_pointing_to(Some(&gdk4::Rectangle::new(x as i32, y as i32, 1, 1)));
-                        rebuild_menu_popover(&popover, entries.clone(), &env);
-                        arm_while_open(&popover, entries, &env);
-                        popover.popup();
-                        *popover_state.borrow_mut() = Some(popover);
-                    }
-                });
-                widget.add_controller(click);
-                widget
-            },
-        );
-
-        // Metadata<AnchoredOverlay> - binding-driven anchored popover
-        Self::register_transparent::<Metadata<AnchoredOverlay>>(
-            dispatcher,
-            crate::components::anchored_overlay::render_anchored_overlay,
-        );
-
-        // Metadata<Draggable> - native GTK drag source
-        Self::register_transparent::<Metadata<Draggable>>(dispatcher, |renderer, metadata, env| {
-            let widget = renderer.render_any(metadata.content, env);
-            widget.set_can_target(true);
-            let draggable = Rc::new(metadata.value);
-            // `prepare` and `drag_begin` are separate signals; the payload is
-            // snapshotted once in `prepare` so the pasteboard content and the
-            // registered typed payload agree.
-            let prepared = Rc::new(RefCell::new(None::<DragPayload>));
-            let source = gtk4::DragSource::new();
-            source.set_actions(gdk4::DragAction::COPY);
-            source.connect_prepare({
-                let draggable = draggable.clone();
-                let prepared = prepared.clone();
-                move |_, _, _| {
-                    let payload = draggable.payload();
-                    *prepared.borrow_mut() = Some(payload.clone());
-                    Some(drag_content_provider(&payload))
-                }
-            });
-            source.connect_drag_begin(move |_, drag| {
-                let payload = prepared
-                    .borrow_mut()
-                    .take()
-                    .unwrap_or_else(|| draggable.payload());
-                register_drag_payload(drag, payload);
-            });
-            source.connect_drag_end(|_, drag, _| unregister_drag_payload(drag));
-            widget.add_controller(source);
-            widget
-        });
-
-        // Metadata<DropDestination> - native GTK drop target
-        Self::register_transparent::<Metadata<DropDestination>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                widget.set_can_target(true);
-                let destination = Rc::new(RefCell::new(metadata.value));
-                // `enter`/`exit` fire only while an accepted drag is inside.
-                let hovered = Rc::new(Cell::new(false));
-                let kind = destination.borrow().accepted_kind();
-                if kind.is_platform() {
-                    // The GTypes gate the drop's formats: `String`/`GString`
-                    // reach text mimes, `FileList` `text/uri-list`. `Url`
-                    // destinations take `FileList` too so a file drop delivers
-                    // its `file://` URL.
-                    let gtypes: &[glib::Type] = match kind {
-                        TransferKind::Files => &[
-                            gdk4::FileList::static_type(),
-                            String::static_type(),
-                            glib::GString::static_type(),
-                        ],
-                        TransferKind::Url => &[
-                            String::static_type(),
-                            glib::GString::static_type(),
-                            gdk4::FileList::static_type(),
-                        ],
-                        _ => &[String::static_type(), glib::GString::static_type()],
-                    };
-                    let target = gtk4::DropTarget::new(
-                        gtypes[0],
-                        gdk4::DragAction::COPY | gdk4::DragAction::MOVE,
-                    );
-                    target.set_types(gtypes);
-                    target.connect_enter({
-                        let destination = destination.clone();
-                        let hovered = hovered.clone();
-                        let env = env.clone();
-                        move |target, _, _| {
-                            let accepts = target.current_drop().is_some_and(|drop| {
-                                drop_destination_accepts(&drop, &destination.borrow())
-                            });
-                            if accepts {
-                                hovered.set(true);
-                                if let Ok(mut destination) = destination.try_borrow_mut() {
-                                    destination.enter(&env);
-                                }
-                                gdk4::DragAction::COPY
-                            } else {
-                                gdk4::DragAction::empty()
-                            }
-                        }
-                    });
-                    target.connect_leave({
-                        let destination = destination.clone();
-                        let hovered = hovered.clone();
-                        let env = env.clone();
-                        move |_| {
-                            if hovered.replace(false)
-                                && let Ok(mut destination) = destination.try_borrow_mut()
-                            {
-                                destination.exit(&env);
-                            }
-                        }
-                    });
-                    target.connect_drop({
-                        let env = env.clone();
-                        move |target, value, _, _| {
-                            hovered.set(false);
-                            let Ok(mut destination) = destination.try_borrow_mut() else {
-                                return false;
-                            };
-                            if let Some(drop) = target.current_drop()
-                                && let Some(payload) = local_drag_payload(&drop)
-                            {
-                                if destination.accepts(&payload) {
-                                    destination.deliver(payload, &env);
-                                    return true;
-                                }
-                                return false;
-                            }
-                            let kind = destination.accepted_kind();
-                            let Some(payload) = payload_from_drop_value(value, kind) else {
-                                return false;
-                            };
-                            destination.deliver(payload, &env);
-                            true
-                        }
-                    });
-                    widget.add_controller(target);
-                } else {
-                    // `InProcess` kinds have no pasteboard form, so the target
-                    // watches the private MIME the source writes and the
-                    // payload is looked up by `GdkDrag` — it can never arrive
-                    // from another process.
-                    let target = gtk4::DropTargetAsync::new(
-                        Some(gdk4::ContentFormats::new(&[IN_PROCESS_DRAG_MIME])),
-                        gdk4::DragAction::COPY | gdk4::DragAction::MOVE,
-                    );
-                    target.connect_accept({
-                        let destination = destination.clone();
-                        move |_, drop| {
-                            local_drag_payload(drop)
-                                .is_some_and(|payload| destination.borrow().accepts(&payload))
-                        }
-                    });
-                    target.connect_drag_enter({
-                        let destination = destination.clone();
-                        let hovered = hovered.clone();
-                        let env = env.clone();
-                        move |_, drop, _, _| {
-                            let accepts = local_drag_payload(drop)
-                                .is_some_and(|payload| destination.borrow().accepts(&payload));
-                            if accepts {
-                                hovered.set(true);
-                                if let Ok(mut destination) = destination.try_borrow_mut() {
-                                    destination.enter(&env);
-                                }
-                                gdk4::DragAction::COPY
-                            } else {
-                                gdk4::DragAction::empty()
-                            }
-                        }
-                    });
-                    target.connect_drag_motion({
-                        let destination = destination.clone();
-                        move |_, drop, _, _| {
-                            if local_drag_payload(drop)
-                                .is_some_and(|payload| destination.borrow().accepts(&payload))
-                            {
-                                gdk4::DragAction::COPY
-                            } else {
-                                gdk4::DragAction::empty()
-                            }
-                        }
-                    });
-                    target.connect_drag_leave({
-                        let destination = destination.clone();
-                        let hovered = hovered.clone();
-                        let env = env.clone();
-                        move |_, _| {
-                            if hovered.replace(false)
-                                && let Ok(mut destination) = destination.try_borrow_mut()
-                            {
-                                destination.exit(&env);
-                            }
-                        }
-                    });
-                    target.connect_drop({
-                        let env = env.clone();
-                        move |_, drop, _, _| {
-                            hovered.set(false);
-                            let Ok(mut destination) = destination.try_borrow_mut() else {
-                                return false;
-                            };
-                            let Some(payload) = local_drag_payload(drop) else {
-                                return false;
-                            };
-                            if !destination.accepts(&payload) {
-                                return false;
-                            }
-                            destination.deliver(payload, &env);
-                            drop.finish(gdk4::DragAction::COPY);
-                            true
-                        }
-                    });
-                    widget.add_controller(target);
-                }
-                widget
-            },
-        );
-
-        // Metadata<Hittable> - control hit testing and interaction
-        Self::register_transparent::<Metadata<Hittable>>(dispatcher, |renderer, metadata, env| {
-            let widget = renderer.render_any(metadata.content, env);
-            let enabled = metadata.value.enabled;
-            let (initial, guard) = subscribe_then_get(&enabled, {
-                let widget = widget.clone();
-                move |ctx| {
-                    let enabled = ctx.into_value();
-                    let widget = widget.clone();
-                    glib::idle_add_local_once(move || {
-                        widget.set_can_target(enabled);
-                        widget.set_sensitive(enabled);
-                    });
-                }
-            });
-            widget.set_can_target(initial);
-            widget.set_sensitive(initial);
-            store_watcher_guard(&widget, Box::new(guard));
-            widget
-        });
-
-        // Metadata<IgnoreSafeArea> - passthrough on GTK windowing model
-        Self::register_passthrough_metadata::<IgnoreSafeArea>(dispatcher);
-
-        Self::register_passthrough_metadata::<NavigationTransitionSource>(dispatcher);
-        Self::register_passthrough_metadata::<NavigationTransitionDestination>(dispatcher);
-
-        // Metadata<LayoutPriority> - override the content's layout priority
-        Self::register_transparent::<Metadata<LayoutPriority>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                // Rendered after the content, so this overrides the default a
-                // host like `Spacer` recorded on the same widget.
-                set_layout_priority(&widget, metadata.value.get());
-                widget
-            },
-        );
-
-        // Native<FilteredView> - handled by applied_filter.rs, which
-        // captures the child through the snapshot pipeline, runs the
-        // effect on wgpu, and presents the filtered GL texture through
-        // GTK's share-group compositor.
-
-        // Ignorable metadata with no native semantic realization.
-        Self::register_ignorable_metadata::<MaterialBackground>(dispatcher);
-
-        Self::register_transparent::<IgnorableMetadata<AccessibilityLabel>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                let weak = widget.downgrade();
-                let (initial, guard) = subscribe_then_get(metadata.value.signal(), move |ctx| {
-                    if let Some(widget) = weak.upgrade() {
-                        let label = ctx.into_value();
-                        widget
-                            .update_property(&[gtk4::accessible::Property::Label(label.as_str())]);
-                    }
-                });
-                widget.update_property(&[gtk4::accessible::Property::Label(initial.as_str())]);
-                store_watcher_guard(&widget, Box::new(guard));
-                widget
-            },
-        );
-        Self::register_transparent::<IgnorableMetadata<AccessibilityValue>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                let weak = widget.downgrade();
-                let (initial, guard) = subscribe_then_get(metadata.value.signal(), move |ctx| {
-                    if let Some(widget) = weak.upgrade() {
-                        let value = ctx.into_value();
-                        widget.update_property(&[gtk4::accessible::Property::Description(
-                            value.as_str(),
-                        )]);
-                    }
-                });
-                widget
-                    .update_property(&[gtk4::accessible::Property::Description(initial.as_str())]);
-                store_watcher_guard(&widget, Box::new(guard));
-                widget
-            },
-        );
-        Self::register_transparent::<IgnorableMetadata<AccessibilityRole>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                widget.set_accessible_role(gtk_accessibility_role(&metadata.value));
-                widget
-            },
-        );
-        Self::register_transparent::<IgnorableMetadata<AccessibilityHidden>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                widget.update_state(&[gtk4::accessible::State::Hidden(metadata.value.is_hidden())]);
-                widget
-            },
-        );
-        Self::register_transparent::<IgnorableMetadata<AccessibilityChildren>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let child = renderer.render_any(metadata.content, env);
-                if !metadata.value.excludes_descendants() {
-                    return child;
-                }
-                child.set_accessible_role(gtk4::AccessibleRole::Group);
-                let mut descendant = child.first_child();
-                while let Some(widget) = descendant {
-                    widget.update_state(&[gtk4::accessible::State::Hidden(true)]);
-                    descendant = widget.next_sibling();
-                }
-                child
-            },
-        );
-        Self::register_transparent::<IgnorableMetadata<AccessibilityState>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                apply_gtk_accessibility_state(&widget, &metadata.value);
-                widget
-            },
-        );
-        Self::register_transparent::<IgnorableMetadata<AccessibilityStateSignal>>(
-            dispatcher,
-            |renderer, metadata, env| {
-                let widget = renderer.render_any(metadata.content, env);
-                let weak = widget.downgrade();
-                let (initial, guard) = subscribe_then_get(metadata.value.state(), move |ctx| {
-                    if let Some(widget) = weak.upgrade() {
-                        apply_gtk_accessibility_state(&widget, &ctx.into_value());
-                    }
-                });
-                apply_gtk_accessibility_state(&widget, &initial);
-                store_watcher_guard(&widget, Box::new(guard));
-                widget
-            },
-        );
-    }
-
-    /// Registers a handler for `Metadata<T>` that renders the content
-    /// unchanged because the metadata has no GTK realization.
-    fn register_passthrough_metadata<T: MetadataKey>(
-        dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>,
-    ) where
-        Metadata<T>: View,
-    {
-        Self::register_transparent::<Metadata<T>>(dispatcher, |renderer, metadata, env| {
-            renderer.render_any(metadata.content, env)
-        });
-    }
-
-    /// Registers a handler that receives the dispatching [`GtkRenderer`]
-    /// directly, so handlers can recurse without touching the raw context
-    /// pointer themselves.
-    ///
-    /// `V` counts as a leaf for stretch-axis probing: when
-    /// [`render_any_with_axis`](Self::render_any_with_axis) is in flight, the
-    /// first leaf handler on the resolution chain records `V::stretch_axis`.
-    fn register_with_renderer<V: View>(
-        dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>,
-        handler: impl 'static + Clone + Fn(&mut Self, V, &Environment) -> Widget,
-    ) {
-        Self::register_dispatch(dispatcher, false, handler);
-    }
-
-    /// Registers a handler for a view that is transparent to layout:
-    /// `Metadata<T>` and `IgnorableMetadata<T>` wrappers decorate or observe
-    /// their content but never change its size, so the stretch-axis probe
-    /// keeps searching for the content's leaf instead of recording the
-    /// wrapper's axis.
-    fn register_transparent<V: View>(
-        dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>,
-        handler: impl 'static + Clone + Fn(&mut Self, V, &Environment) -> Widget,
-    ) {
-        Self::register_dispatch(dispatcher, true, handler);
-    }
-
-    /// Shared registration for [`register_with_renderer`] (leaf) and
-    /// [`register_transparent`] (layout-transparent wrapper).
-    fn register_dispatch<V: View>(
-        dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>,
-        transparent: bool,
-        handler: impl 'static + Clone + Fn(&mut Self, V, &Environment) -> Widget,
-    ) {
-        dispatcher.register::<V>(move |_state, ctx, view, env| {
-            // SAFETY: every `RenderContext` is created by
-            // `GtkRenderer::render`/`render_any` from a live `&mut GtkRenderer`
-            // immediately before the synchronous `dispatch` call that invokes
-            // this handler, and rendering runs exclusively on the GTK main
-            // thread, so the pointer is valid for the whole handler invocation
-            // and this is the only renderer reference used during it.
-            let renderer = unsafe { ctx.renderer() };
-            if !transparent && renderer.leaf_axis.get().is_none() {
-                renderer.leaf_axis.set(Some(view.stretch_axis()));
-            }
-            handler(renderer, view, env)
-        });
-    }
-
-    /// Registers a handler for `IgnorableMetadata<T>` that just renders the content.
-    fn register_ignorable_metadata<T: MetadataKey>(
-        dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>,
-    ) {
-        Self::register_transparent::<IgnorableMetadata<T>>(
-            dispatcher,
-            |renderer, metadata, env| renderer.render_any(metadata.content, env),
-        );
-    }
-
-    /// Registers a `Native<T>` wrapped component with the dispatcher.
-    fn register_native<T: waterui_core::NativeView + 'static>(
-        dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>,
-    ) where
-        Native<T>: GtkComponent,
-    {
-        Self::register::<Native<T>>(dispatcher);
-    }
-
-    /// Registers a `GtkComponent` view type with the dispatcher.
-    fn register<V: GtkComponent>(dispatcher: &mut ViewDispatcher<(), RenderContext, Widget>) {
-        Self::register_with_renderer::<V>(dispatcher, |renderer, view, env| {
-            view.render(env, renderer)
-        });
+    fn record_leaf_axis(&self, axis: StretchAxis) {
+        if self.leaf_axis.get().is_none() {
+            self.leaf_axis.set(Some(axis));
+        }
     }
 }
 
 impl Default for GtkRenderer {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl NativeBackendFamily for GtkRenderer {
+    type Output = Widget;
+    type Ctx = ();
+    type Backend<'a> = Self;
+
+    fn reborrow(backend: &mut Self::Backend<'_>) -> Self::Backend<'_> {
+        backend.clone()
+    }
+}
+
+impl NativeBackend for GtkRenderer {
+    type Output = Widget;
+    type Ctx = ();
+    type Family = Self;
+
+    #[cfg(all(waterui_feature = "webview", feature = "webview-system"))]
+    type WebViewController = crate::webview::GtkWebViewController;
+
+    #[cfg(all(waterui_feature = "webview", not(feature = "webview-system")))]
+    type WebViewController = waterui_backend_core::webview::UnavailableWebViewController;
+
+    #[cfg(waterui_feature = "capture")]
+    type Offscreen = GtkOffscreenRenderer;
+
+    fn with_family<R>(&mut self, f: impl for<'a> FnOnce(&mut Self) -> R) -> R {
+        f(self)
+    }
+
+    #[cfg(all(waterui_feature = "webview", feature = "webview-system"))]
+    fn web_view_controller(&self) -> Self::WebViewController {
+        crate::webview::GtkWebViewController
+    }
+
+    #[cfg(all(waterui_feature = "webview", not(feature = "webview-system")))]
+    fn web_view_controller(&self) -> Self::WebViewController {
+        waterui_backend_core::webview::UnavailableWebViewController
+    }
+
+    #[cfg(waterui_feature = "capture")]
+    fn offscreen(&self, _env: &Environment) -> Self::Offscreen {
+        GtkOffscreenRenderer
+    }
+
+    // ---- Natives ----
+
+    fn empty(&mut self, (): (), _env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(StretchAxis::None);
+        let empty = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        empty.set_visible(false);
+        empty.upcast()
+    }
+
+    fn text(&mut self, native: TextConfig, env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::text::render_text(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "highlight")]
+    fn code(
+        &mut self,
+        native: waterui_text::code::CodeConfig,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_code(native, env, self)
+    }
+
+    fn label(&mut self, native: Str, _env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(StretchAxis::None);
+        gtk4::Label::new(Some(native.as_str())).upcast()
+    }
+
+    fn color(&mut self, native: Color, env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::color::render_color(native, env, self)
+    }
+
+    fn spacer(&mut self, native: Spacer, env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::spacer::render_spacer(native, env, self)
+    }
+
+    fn divider(&mut self, native: Divider, env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::divider::render_divider(native, env, self)
+    }
+
+    fn shape(&mut self, native: ResolvedShape, env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::shape::render_shape(native, env, self)
+    }
+
+    fn stroked_shape(&mut self, native: ResolvedStrokedShape, env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::shape::render_stroked_shape(native, env, self)
+    }
+
+    fn gradient(&mut self, native: Gradient, env: &Environment, (): ()) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::gradient::render_gradient(native, env, self)
+    }
+
+    #[cfg(any(waterui_feature = "gpu", waterui_feature = "cpu"))]
+    fn shader_paint(
+        &mut self,
+        native: waterui_graphics::ShaderPaintView,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        #[cfg(waterui_feature = "gpu")]
+        {
+            let _ = env;
+            crate::components::gpu_surface::render_gpu(
+                waterui_graphics::backend::GpuContentLeaf::from(native.into_gpu_view()),
+            )
+        }
+        #[cfg(not(waterui_feature = "gpu"))]
+        {
+            drop(native);
+            report_unprovided(
+                "waterui-gtk without gpu feature",
+                "waterui_graphics::ShaderPaintView",
+            );
+            self.empty((), env, ())
+        }
+    }
+
+    #[cfg(waterui_feature = "canvas")]
+    fn canvas(
+        &mut self,
+        native: waterui_graphics::backend::CanvasView,
+        _env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::gpu_surface::render_canvas(native)
+    }
+
+    #[cfg(waterui_feature = "gpu")]
+    fn gpu(
+        &mut self,
+        native: waterui_graphics::backend::GpuContentLeaf,
+        _env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::gpu_surface::render_gpu(native)
+    }
+
+    #[cfg(waterui_feature = "gpu")]
+    fn external_frame(
+        &mut self,
+        native: waterui_graphics::gpu::external::ExternalFrameView,
+        _env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::gpu_surface::render_external_frame(native)
+    }
+
+    #[cfg(waterui_feature = "video")]
+    fn video(
+        &mut self,
+        native: waterui_backend_core::video::video::NativeVideoConfig,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        drop(native);
+        report_unprovided("waterui-gtk", "waterui_video::video::NativeVideoConfig");
+        self.empty((), env, ())
+    }
+
+    #[cfg(waterui_feature = "video")]
+    fn video_player(
+        &mut self,
+        native: waterui_backend_core::video::video::NativeVideoPlayerConfig,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        drop(native);
+        report_unprovided(
+            "waterui-gtk",
+            "waterui_video::video::NativeVideoPlayerConfig",
+        );
+        self.empty((), env, ())
+    }
+
+    #[cfg(waterui_feature = "camera")]
+    fn camera_preview(
+        &mut self,
+        native: waterui_backend_core::media::camera::CameraPreviewConfig,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        drop(native);
+        report_unprovided("waterui-gtk", "waterui_media::camera::CameraPreviewConfig");
+        self.empty((), env, ())
+    }
+
+    #[cfg(waterui_feature = "webview")]
+    fn web_view(
+        &mut self,
+        native: waterui_backend_core::webview::WebViewOpen,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        #[cfg(feature = "webview-system")]
+        {
+            crate::components::webview::render_webview(native, env, self)
+        }
+        #[cfg(not(feature = "webview-system"))]
+        {
+            drop(native);
+            report_unprovided(
+                "waterui-gtk without its `webview-system` feature",
+                "waterui_webview::WebViewOpen",
+            );
+            self.empty((), env, ())
+        }
+    }
+
+    #[cfg(waterui_feature = "map")]
+    fn map(
+        &mut self,
+        native: waterui_backend_core::map::MapConfig,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        drop(native);
+        report_unprovided("waterui-gtk", "waterui_map::MapConfig");
+        self.empty((), env, ())
+    }
+
+    // ---- Parents ----
+
+    #[cfg(waterui_feature = "avatar")]
+    fn avatar<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::avatar::AvatarConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_avatar(native, env, self)
+    }
+
+    fn button<C: ChildView<Self>>(
+        &mut self,
+        native: ButtonConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::button::render_button(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "link")]
+    fn link<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::link::LinkConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_link(native, env, self)
+    }
+
+    fn badge<C: ChildView<Self>>(
+        &mut self,
+        native: BadgeConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::badge::render_badge(native, env, self)
+    }
+
+    fn card<C: ChildView<Self>>(
+        &mut self,
+        native: CardConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_card(native, env, self)
+    }
+
+    fn disclosure<C: ChildView<Self>>(
+        &mut self,
+        native: DisclosureConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_disclosure(native, env, self)
+    }
+
+    fn progress<C: ChildView<Self>>(
+        &mut self,
+        native: ProgressConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::progress::render_progress(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "toggle")]
+    fn toggle<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::toggle::ToggleConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::toggle::render_toggle(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "slider")]
+    fn slider<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::slider::SliderConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::slider::render_slider(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "stepper")]
+    fn stepper<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::stepper::StepperConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::stepper::render_stepper(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "text-field")]
+    fn text_field<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::text_field::TextFieldConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::text_field::render_text_field(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "secure-field")]
+    fn secure_field<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_form::secure::SecureFieldConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::secure_field::render_secure_field(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "picker")]
+    fn picker<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_form::picker::PickerConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::picker::render_picker(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "color-picker")]
+    fn color_picker<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_form::picker::color::ColorPickerConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::color_picker::render_color_picker(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "date-picker")]
+    fn date_picker<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_form::picker::date::DatePickerConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::date_picker::render_date_picker(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "multi-date-picker")]
+    fn multi_date_picker<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_form::picker::multi_date::MultiDatePickerConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::multi_date_picker::render_multi_date_picker(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "calendar")]
+    fn calendar<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_form::calendar::CalendarConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_calendar(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "menu")]
+    fn menu<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::menu::ResolvedMenu<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::menu::render_menu(native, env, self)
+    }
+
+    fn scroll<C: ChildView<Self>>(
+        &mut self,
+        native: ScrollView<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::scroll_view::render_scroll_view(native, env, self)
+    }
+
+    fn pager<C: ChildView<Self>>(
+        &mut self,
+        native: PagerConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_pager(native, env, self)
+    }
+
+    fn resizable_split<C: ChildView<Self>>(
+        &mut self,
+        native: ResizableSplitConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_resizable_split(native, env, self)
+    }
+
+    fn fixed_container<C: ChildView<Self>>(
+        &mut self,
+        native: FixedContainer<Vec<C>>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::container::render_fixed_container(native, env, self)
+    }
+
+    fn dynamic<C: ChildView<Self>>(
+        &mut self,
+        native: Dynamic<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::dynamic::render_dynamic(native, env, self)
+    }
+
+    fn lazy_container<C: ChildView<Self>>(
+        &mut self,
+        native: LazyContainer<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::lazy_container::render_lazy_container(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "effects")]
+    fn filtered<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_graphics::backend::FilteredView<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::graphics::applied_filter::render_filtered(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "list")]
+    fn list<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::list::ListConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::list::render_list(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "list")]
+    fn list_row<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::list::ListRowConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_list_row(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "table")]
+    fn table<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_controls::table::TableConfig<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::extras::render_table(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "navigation")]
+    fn navigation_view<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_navigation::ResolvedNavigationView<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::navigation::render_navigation_view(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "navigation")]
+    fn navigation_split<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_navigation::split::NavigationSplitLayout<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::navigation::render_navigation_split(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "navigation")]
+    fn navigation_stack<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_navigation::NavigationStackLayout<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::navigation::render_navigation_stack(native, env, self)
+    }
+
+    #[cfg(waterui_feature = "navigation")]
+    fn tabs<C: ChildView<Self>>(
+        &mut self,
+        native: waterui_navigation::tab::TabsLayout<C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        self.record_leaf_axis(NativeView::stretch_axis(&native));
+        crate::components::tabs::render_tabs(native, env, self)
+    }
+
+    // ---- Metadata ----
+
+    fn environment<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Environment, C>,
+        _env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, &metadata.value, ())
+    }
+
+    fn retain<C: ChildView<Self>>(
+        &mut self,
+        mut metadata: Metadata<Retain, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.value.resolve(env);
+        let widget = metadata.content.realize(self, env, ());
+        // SAFETY: `RETAIN_DATA_KEY` is written here only and never read back;
+        // the value is stored purely so widget destruction drops it, and widget
+        // data lives on the GTK main thread.
+        unsafe { widget.set_data(RETAIN_DATA_KEY, metadata.value) };
+        widget
+    }
+
+    fn layout_priority<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<LayoutPriority, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        set_layout_priority(&widget, metadata.value.get());
+        widget
+    }
+
+    fn report_size<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<ReportSize, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        WuiReportSize::new(metadata.value, &content).upcast()
+    }
+
+    fn frame_rate<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<FrameRateVote, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn lifecycle_hook<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<LifeCycleHook, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        match metadata.value.lifecycle() {
+            LifeCycle::Appear => {
+                let mut hook = Some(metadata.value);
+                let env = env.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(hook) = hook.take() {
+                        hook.handle(&env);
+                    }
+                });
+            }
+            LifeCycle::Disappear => {
+                let hook = Rc::new(RefCell::new(Some(metadata.value)));
+                let env = env.clone();
+                widget.connect_unrealize(move |_| {
+                    if let Some(hook) = hook.borrow_mut().take() {
+                        hook.handle(&env);
+                    }
+                });
+            }
+            _ => panic!("unsupported LifeCycle variant on GTK backend"),
+        }
+        widget
+    }
+
+    fn task_hook<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<TaskHook, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        if let Some(future) = metadata.value.build_future(env) {
+            let handle = Rc::new(RefCell::new(Some(
+                glib::MainContext::default().spawn_local(future),
+            )));
+            widget.connect_unrealize(move |_| {
+                if let Some(join) = handle.borrow_mut().take() {
+                    join.abort();
+                }
+            });
+        }
+        widget
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "GTK pointer coordinates are f64 while WaterUI Point is f32"
+    )]
+    fn on_event<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<OnEvent, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_can_target(true);
+        let expected = metadata.value.event();
+        let handler = Rc::new(RefCell::new(metadata.value));
+        let env = env.clone();
+        let motion = gtk4::EventControllerMotion::new();
+        match expected {
+            Event::HoverEnter => {
+                motion.connect_enter(move |_, _, _| {
+                    if let Ok(mut on_event) = handler.try_borrow_mut() {
+                        on_event.handle(&env);
+                    }
+                });
+            }
+            Event::HoverMove => {
+                motion.connect_motion(move |_, x, y| {
+                    if let Ok(mut on_event) = handler.try_borrow_mut() {
+                        let hover_env =
+                            env.extending(HoverEvent::new(Point::new(x as f32, y as f32)));
+                        on_event.handle(&hover_env);
+                    }
+                });
+            }
+            Event::HoverExit => {
+                motion.connect_leave(move |_| {
+                    if let Ok(mut on_event) = handler.try_borrow_mut() {
+                        on_event.handle(&env);
+                    }
+                });
+            }
+            _ => panic!("unsupported OnEvent variant on GTK backend"),
+        }
+        widget.add_controller(motion);
+        widget
+    }
+
+    fn on_key_press<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<OnKeyPress, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let handler = Rc::new(RefCell::new(metadata.value));
+        let env = env.clone();
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Bubble);
+        keys.connect_key_pressed(move |_, keyval, keycode, state| {
+            let press = KeyPress::new(
+                browser_input::surface_key(keyval),
+                browser_input::surface_code(keycode),
+                browser_input::surface_modifiers(state),
+                false,
+            );
+            if let Ok(mut handler) = handler.try_borrow_mut()
+                && handler.handle(&env.extending(press)) == KeyHandling::Handled
+            {
+                return Propagation::Stop;
+            }
+            Propagation::Proceed
+        });
+        widget.add_controller(keys);
+        widget
+    }
+
+    fn gesture_observer<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<GestureObserver, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_can_target(true);
+        let (gesture, action) = metadata.value.into_parts();
+        install_gesture_observer(&widget, gesture, Rc::new(RefCell::new(action)), env.clone());
+        widget
+    }
+
+    fn selected<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Selected, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let (initial, guard) = subscribe_then_get(&metadata.value.0, {
+            let widget = widget.clone();
+            move |ctx| {
+                let selected = ctx.into_value();
+                let widget = widget.clone();
+                glib::idle_add_local_once(move || {
+                    widget.update_state(&[gtk4::accessible::State::Selected(Some(selected))]);
+                    if selected {
+                        widget.add_css_class("selected");
+                    } else {
+                        widget.remove_css_class("selected");
+                    }
+                });
+            }
+        });
+        widget.update_state(&[gtk4::accessible::State::Selected(Some(initial))]);
+        if initial {
+            widget.add_css_class("selected");
+        } else {
+            widget.remove_css_class("selected");
+        }
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn accessibility_adjustable<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityAdjustable, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn accessibility_children<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityChildren, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let child = metadata.content.realize(self, env, ());
+        if !metadata.value.excludes_descendants() {
+            return child;
+        }
+        child.set_accessible_role(gtk4::AccessibleRole::Group);
+        let mut descendant = child.first_child();
+        while let Some(widget) = descendant {
+            widget.update_state(&[gtk4::accessible::State::Hidden(true)]);
+            descendant = widget.next_sibling();
+        }
+        child
+    }
+
+    fn accessibility_custom_actions<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityCustomActions, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn accessibility_geometry<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityGeometry, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn accessibility_hidden<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityHidden, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.update_state(&[gtk4::accessible::State::Hidden(metadata.value.is_hidden())]);
+        widget
+    }
+
+    fn accessibility_hint<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityHint, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let signal = metadata.value.resolve(env);
+        let weak = widget.downgrade();
+        let (initial, guard) = subscribe_then_get(&signal, move |ctx| {
+            if let Some(widget) = weak.upgrade() {
+                let hint = ctx.into_value();
+                widget.update_property(&[gtk4::accessible::Property::HelpText(hint.as_str())]);
+            }
+        });
+        widget.update_property(&[gtk4::accessible::Property::HelpText(initial.as_str())]);
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn accessibility_identifier<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityIdentifier, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_widget_name(metadata.value.as_str().as_str());
+        widget
+    }
+
+    fn accessibility_label<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityLabel, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let signal = metadata.value.resolve(env);
+        let weak = widget.downgrade();
+        let (initial, guard) = subscribe_then_get(&signal, move |ctx| {
+            if let Some(widget) = weak.upgrade() {
+                let label = ctx.into_value();
+                widget.update_property(&[gtk4::accessible::Property::Label(label.as_str())]);
+            }
+        });
+        widget.update_property(&[gtk4::accessible::Property::Label(initial.as_str())]);
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn accessibility_live_region<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityLiveRegion, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn accessibility_role<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityRole, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_accessible_role(gtk_accessibility_role(&metadata.value));
+        widget
+    }
+
+    fn accessibility_state<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityState, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        apply_gtk_accessibility_state(&widget, &metadata.value);
+        widget
+    }
+
+    fn accessibility_state_signal<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityStateSignal, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let weak = widget.downgrade();
+        let (initial, guard) = subscribe_then_get(metadata.value.state(), move |ctx| {
+            if let Some(widget) = weak.upgrade() {
+                apply_gtk_accessibility_state(&widget, &ctx.into_value());
+            }
+        });
+        apply_gtk_accessibility_state(&widget, &initial);
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn accessibility_value<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AccessibilityValue, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let signal = metadata.value.resolve(env);
+        let weak = widget.downgrade();
+        let (initial, guard) = subscribe_then_get(&signal, move |ctx| {
+            if let Some(widget) = weak.upgrade() {
+                let value = ctx.into_value();
+                widget.update_property(&[gtk4::accessible::Property::Description(value.as_str())]);
+            }
+        });
+        widget.update_property(&[gtk4::accessible::Property::Description(initial.as_str())]);
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn transition<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<TransitionSpec, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn opacity<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Opacity, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let (initial, guard) = subscribe_then_get(metadata.value.value(), {
+            let widget = widget.clone();
+            move |ctx| {
+                let alpha = ctx.into_value();
+                let widget = widget.clone();
+                glib::idle_add_local_once(move || {
+                    widget.set_opacity(f64::from(alpha));
+                });
+            }
+        });
+        widget.set_opacity(f64::from(initial));
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn scale<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Scale, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        let wrapper = wrap_for_metadata(&content);
+        let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_SCALE);
+        let scale = metadata.value;
+        let anchor = scale.anchor();
+        let values = Rc::new(ReactiveAxisPair::default());
+        let (initial_x, x_guard) = subscribe_then_get(scale.x(), {
+            let scoped_css = scoped_css.clone();
+            let values = values.clone();
+            move |ctx| {
+                values.update_x(ctx.into_value());
+                if let Some((x, y)) = values.values() {
+                    let scoped_css = scoped_css.clone();
+                    glib::idle_add_local_once(move || {
+                        apply_scale_css(&scoped_css, x, y, anchor);
+                    });
+                }
+            }
+        });
+        values.update_x(initial_x);
+        let (initial_y, y_guard) = subscribe_then_get(scale.y(), {
+            let scoped_css = scoped_css.clone();
+            let values = values.clone();
+            move |ctx| {
+                values.update_y(ctx.into_value());
+                if let Some((x, y)) = values.values() {
+                    let scoped_css = scoped_css.clone();
+                    glib::idle_add_local_once(move || {
+                        apply_scale_css(&scoped_css, x, y, anchor);
+                    });
+                }
+            }
+        });
+        values.update_y(initial_y);
+        let (x, y) = values
+            .values()
+            .expect("GTK scale signals must be initialized after subscription");
+        apply_scale_css(&scoped_css, x, y, anchor);
+        store_watcher_guards(&wrapper, vec![Box::new(x_guard), Box::new(y_guard)]);
+        wrapper.upcast()
+    }
+
+    fn rotation<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Rotation, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        let wrapper = wrap_for_metadata(&content);
+        let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_ROTATION);
+        let rotation = metadata.value;
+        let anchor = rotation.anchor();
+        let (initial, guard) = subscribe_then_get(rotation.angle(), {
+            let scoped_css = scoped_css.clone();
+            move |ctx| {
+                let degrees = ctx.into_value().to_degrees();
+                let scoped_css = scoped_css.clone();
+                glib::idle_add_local_once(move || {
+                    apply_rotation_css(&scoped_css, degrees, anchor);
+                });
+            }
+        });
+        apply_rotation_css(&scoped_css, initial.to_degrees(), anchor);
+        store_watcher_guard(&wrapper, Box::new(guard));
+        wrapper.upcast()
+    }
+
+    fn offset<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Offset, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        let wrapper = wrap_for_metadata(&content);
+        let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_OFFSET);
+        let offset = metadata.value;
+        let values = Rc::new(ReactiveAxisPair::default());
+        let (initial_x, x_guard) = subscribe_then_get(offset.x(), {
+            let scoped_css = scoped_css.clone();
+            let values = values.clone();
+            move |ctx| {
+                values.update_x(ctx.into_value());
+                if let Some((x, y)) = values.values() {
+                    let scoped_css = scoped_css.clone();
+                    glib::idle_add_local_once(move || {
+                        apply_offset_css(&scoped_css, x, y);
+                    });
+                }
+            }
+        });
+        values.update_x(initial_x);
+        let (initial_y, y_guard) = subscribe_then_get(offset.y(), {
+            let scoped_css = scoped_css.clone();
+            let values = values.clone();
+            move |ctx| {
+                values.update_y(ctx.into_value());
+                if let Some((x, y)) = values.values() {
+                    let scoped_css = scoped_css.clone();
+                    glib::idle_add_local_once(move || {
+                        apply_offset_css(&scoped_css, x, y);
+                    });
+                }
+            }
+        });
+        values.update_y(initial_y);
+        let (x, y) = values
+            .values()
+            .expect("GTK offset signals must be initialized after subscription");
+        apply_offset_css(&scoped_css, x, y);
+        store_watcher_guards(&wrapper, vec![Box::new(x_guard), Box::new(y_guard)]);
+        wrapper.upcast()
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "GDK RGBA components are f32 while resolved colors are f64"
+    )]
+    fn shadow<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Shadow, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        let shadow = metadata.value;
+        let to_rgba = |resolved| {
+            let (r, g, b, a) = crate::util::resolved_color_to_srgba_f64(resolved);
+            gdk4::RGBA::new(r as f32, g as f32, b as f32, a as f32)
+        };
+        let color_signal = shadow.get_color().resolve(env);
+        let weak: Rc<RefCell<Option<glib::WeakRef<WuiShadow>>>> = Rc::new(RefCell::new(None));
+        let (initial_color, color_guard) = subscribe_then_get(&color_signal, {
+            let weak = Rc::clone(&weak);
+            move |ctx| {
+                let resolved = ctx.into_value();
+                let weak = Rc::clone(&weak);
+                glib::idle_add_local_once(move || {
+                    if let Some(shadow) = weak.borrow().as_ref().and_then(glib::WeakRef::upgrade) {
+                        shadow.set_color(to_rgba(resolved));
+                    }
+                });
+            }
+        });
+        let offsets = Rc::new(ReactiveAxisPair::default());
+        let (initial_ox, ox_guard) = subscribe_then_get(shadow.offset_x(), {
+            let weak = Rc::clone(&weak);
+            let offsets = Rc::clone(&offsets);
+            move |ctx| {
+                offsets.update_x(ctx.into_value());
+                if let Some((ox, oy)) = offsets.values() {
+                    let weak = Rc::clone(&weak);
+                    glib::idle_add_local_once(move || {
+                        if let Some(shadow) =
+                            weak.borrow().as_ref().and_then(glib::WeakRef::upgrade)
+                        {
+                            shadow.set_offset(ox, oy);
+                        }
+                    });
+                }
+            }
+        });
+        offsets.update_x(initial_ox);
+        let (initial_oy, oy_guard) = subscribe_then_get(shadow.offset_y(), {
+            let weak = Rc::clone(&weak);
+            let offsets = Rc::clone(&offsets);
+            move |ctx| {
+                offsets.update_y(ctx.into_value());
+                if let Some((ox, oy)) = offsets.values() {
+                    let weak = Rc::clone(&weak);
+                    glib::idle_add_local_once(move || {
+                        if let Some(shadow) =
+                            weak.borrow().as_ref().and_then(glib::WeakRef::upgrade)
+                        {
+                            shadow.set_offset(ox, oy);
+                        }
+                    });
+                }
+            }
+        });
+        offsets.update_y(initial_oy);
+        let (initial_radius, radius_guard) = subscribe_then_get(shadow.radius(), {
+            let weak = Rc::clone(&weak);
+            move |ctx| {
+                let radius = ctx.into_value();
+                let weak = Rc::clone(&weak);
+                glib::idle_add_local_once(move || {
+                    if let Some(shadow) = weak.borrow().as_ref().and_then(glib::WeakRef::upgrade) {
+                        shadow.set_blur(radius);
+                    }
+                });
+            }
+        });
+
+        let (kind, commands) = shadow
+            .get_silhouette()
+            .map_or((ShapeKind::Rect, &[][..]), |clip| {
+                (clip.kind(), clip.commands())
+            });
+        let wrapper = WuiShadow::new(
+            kind,
+            commands,
+            initial_ox,
+            initial_oy,
+            initial_radius,
+            to_rgba(initial_color),
+            &content,
+        );
+        *weak.borrow_mut() = Some(wrapper.downgrade());
+        store_watcher_guards(
+            &wrapper,
+            vec![
+                Box::new(color_guard),
+                Box::new(ox_guard),
+                Box::new(oy_guard),
+                Box::new(radius_guard),
+            ],
+        );
+        wrapper.upcast()
+    }
+
+    fn border<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Border, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        let wrapper = wrap_for_metadata(&content);
+        let scoped_css = attach_css_provider(&wrapper, CSS_CLASS_BORDER);
+        let border = metadata.value;
+        let edges = border.get_edges();
+        let color_signal = border.color().resolve(env);
+        let state = Rc::new(RefCell::new((
+            color_signal.snapshot(),
+            border.width().snapshot(),
+            border.get_corner_radius().snapshot(),
+        )));
+
+        let apply = {
+            let scoped_css = scoped_css.clone();
+            let state = Rc::clone(&state);
+            Rc::new(move || {
+                let (color, width, radius) = *state.borrow();
+                apply_border_css(&scoped_css, color, width, radius, edges);
+            })
+        };
+
+        let (initial_color, color_guard) = subscribe_then_get(&color_signal, {
+            let state = Rc::clone(&state);
+            let apply = Rc::clone(&apply);
+            move |ctx| {
+                state.borrow_mut().0 = ctx.into_value();
+                let apply = Rc::clone(&apply);
+                glib::idle_add_local_once(move || apply());
+            }
+        });
+        let (initial_width, width_guard) = subscribe_then_get(border.width(), {
+            let state = Rc::clone(&state);
+            let apply = Rc::clone(&apply);
+            move |ctx| {
+                state.borrow_mut().1 = ctx.into_value();
+                let apply = Rc::clone(&apply);
+                glib::idle_add_local_once(move || apply());
+            }
+        });
+        let (initial_radius, radius_guard) = subscribe_then_get(border.get_corner_radius(), {
+            let state = Rc::clone(&state);
+            let apply = Rc::clone(&apply);
+            move |ctx| {
+                state.borrow_mut().2 = ctx.into_value();
+                let apply = Rc::clone(&apply);
+                glib::idle_add_local_once(move || apply());
+            }
+        });
+        *state.borrow_mut() = (initial_color, initial_width, initial_radius);
+        apply();
+        store_watcher_guards(
+            &wrapper,
+            vec![
+                Box::new(color_guard),
+                Box::new(width_guard),
+                Box::new(radius_guard),
+            ],
+        );
+        wrapper.upcast()
+    }
+
+    fn clip_shape<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<ClipShape, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        WuiClipShape::new(metadata.value.kind(), metadata.value.commands(), &content).upcast()
+    }
+
+    fn material_background<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<MaterialBackground, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn glass_background<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<GlassBackground, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn material_group<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<MaterialGroup, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn floating<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Floating, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn ignore_safe_area<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<IgnoreSafeArea, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn cursor<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Cursor, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_can_target(true);
+        let hovered = Rc::new(Cell::new(false));
+        let style_state = Rc::new(Cell::new(None));
+        let (initial_style, guard) = subscribe_then_get(metadata.value.style(), {
+            let style_state = style_state.clone();
+            let hovered = hovered.clone();
+            let widget = widget.clone();
+            move |ctx| {
+                let style = ctx.into_value();
+                style_state.set(Some(style));
+                if hovered.get() {
+                    let widget = widget.clone();
+                    glib::idle_add_local_once(move || {
+                        widget.set_cursor_from_name(Some(cursor_style_to_gtk_name(style)));
+                    });
+                }
+            }
+        });
+        style_state.set(Some(initial_style));
+        let motion = gtk4::EventControllerMotion::new();
+        {
+            let hovered = hovered.clone();
+            let widget = widget.clone();
+            motion.connect_enter(move |_, _, _| {
+                hovered.set(true);
+                let style = style_state
+                    .get()
+                    .expect("GTK cursor signal must be initialized before pointer entry");
+                widget.set_cursor_from_name(Some(cursor_style_to_gtk_name(style)));
+            });
+        }
+        {
+            let widget = widget.clone();
+            motion.connect_leave(move |_| {
+                hovered.set(false);
+                widget.set_cursor_from_name(None);
+            });
+        }
+        widget.add_controller(motion);
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn tooltip<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Tooltip, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let config = metadata.value.text().resolve(env);
+        let content_signal = config.content();
+        let (initial, guard) = subscribe_then_get(content_signal, {
+            let widget = widget.clone();
+            move |ctx| {
+                let text = ctx.into_value().to_plain();
+                let widget = widget.clone();
+                glib::idle_add_local_once(move || {
+                    widget.set_tooltip_text(Some(text.as_str()));
+                });
+            }
+        });
+        widget.set_tooltip_text(Some(initial.to_plain().as_str()));
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn draggable<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Draggable, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_can_target(true);
+        let draggable = Rc::new(metadata.value);
+        let prepared = Rc::new(RefCell::new(None::<DragPayload>));
+        let source = gtk4::DragSource::new();
+        source.set_actions(gdk4::DragAction::COPY);
+        source.connect_prepare({
+            let draggable = draggable.clone();
+            let prepared = prepared.clone();
+            move |_, _, _| {
+                let payload = draggable.payload();
+                *prepared.borrow_mut() = Some(payload.clone());
+                Some(drag_content_provider(&payload))
+            }
+        });
+        source.connect_drag_begin(move |_, drag| {
+            let payload = prepared
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| draggable.payload());
+            register_drag_payload(drag, payload);
+        });
+        source.connect_drag_end(|_, drag, _| unregister_drag_payload(drag));
+        widget.add_controller(source);
+        widget
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "GTK drop coordinates are f64 while WaterUI Point is f32"
+    )]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "platform and in-process drop targets share one cohesive setup"
+    )]
+    fn drop_destination<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<DropDestination, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_can_target(true);
+        let destination = Rc::new(RefCell::new(metadata.value));
+        let hovered = Rc::new(Cell::new(false));
+        let kind = destination.borrow().accepted_kind();
+        if kind.is_platform() {
+            let gtypes: &[glib::Type] = match kind {
+                TransferKind::Files => &[
+                    gdk4::FileList::static_type(),
+                    String::static_type(),
+                    glib::GString::static_type(),
+                ],
+                TransferKind::Url => &[
+                    String::static_type(),
+                    glib::GString::static_type(),
+                    gdk4::FileList::static_type(),
+                ],
+                _ => &[String::static_type(), glib::GString::static_type()],
+            };
+            let target =
+                gtk4::DropTarget::new(gtypes[0], gdk4::DragAction::COPY | gdk4::DragAction::MOVE);
+            target.set_types(gtypes);
+            target.connect_enter({
+                let destination = destination.clone();
+                let hovered = hovered.clone();
+                let env = env.clone();
+                move |target, x, y| {
+                    let accepts = target
+                        .current_drop()
+                        .is_some_and(|drop| drop_destination_accepts(&drop, &destination.borrow()));
+                    if accepts {
+                        hovered.set(true);
+                        if let Ok(mut destination) = destination.try_borrow_mut() {
+                            destination.enter(DropInfo::new(Point::new(x as f32, y as f32)), &env);
+                        }
+                        gdk4::DragAction::COPY
+                    } else {
+                        gdk4::DragAction::empty()
+                    }
+                }
+            });
+            target.connect_leave({
+                let destination = destination.clone();
+                let hovered = hovered.clone();
+                let env = env.clone();
+                move |_| {
+                    if hovered.replace(false)
+                        && let Ok(mut destination) = destination.try_borrow_mut()
+                    {
+                        destination.exit(&env);
+                    }
+                }
+            });
+            target.connect_drop({
+                let env = env.clone();
+                move |target, value, x, y| {
+                    hovered.set(false);
+                    let Ok(mut destination) = destination.try_borrow_mut() else {
+                        return false;
+                    };
+                    let info = DropInfo::new(Point::new(x as f32, y as f32));
+                    if let Some(drop) = target.current_drop()
+                        && let Some(payload) = local_drag_payload(&drop)
+                    {
+                        if destination.accepts(&payload) {
+                            destination.deliver(payload, info, &env);
+                            return true;
+                        }
+                        return false;
+                    }
+                    let kind = destination.accepted_kind();
+                    let Some(payload) = payload_from_drop_value(value, kind) else {
+                        return false;
+                    };
+                    destination.deliver(payload, info, &env);
+                    true
+                }
+            });
+            widget.add_controller(target);
+        } else {
+            let target = gtk4::DropTargetAsync::new(
+                Some(gdk4::ContentFormats::new(&[IN_PROCESS_DRAG_MIME])),
+                gdk4::DragAction::COPY | gdk4::DragAction::MOVE,
+            );
+            target.connect_accept({
+                let destination = destination.clone();
+                move |_, drop| {
+                    local_drag_payload(drop)
+                        .is_some_and(|payload| destination.borrow().accepts(&payload))
+                }
+            });
+            target.connect_drag_enter({
+                let destination = destination.clone();
+                let hovered = hovered.clone();
+                let env = env.clone();
+                move |_, drop, x, y| {
+                    let accepts = local_drag_payload(drop)
+                        .is_some_and(|payload| destination.borrow().accepts(&payload));
+                    if accepts {
+                        hovered.set(true);
+                        if let Ok(mut destination) = destination.try_borrow_mut() {
+                            destination.enter(DropInfo::new(Point::new(x as f32, y as f32)), &env);
+                        }
+                        gdk4::DragAction::COPY
+                    } else {
+                        gdk4::DragAction::empty()
+                    }
+                }
+            });
+            target.connect_drag_motion({
+                let destination = destination.clone();
+                move |_, drop, _, _| {
+                    if local_drag_payload(drop)
+                        .is_some_and(|payload| destination.borrow().accepts(&payload))
+                    {
+                        gdk4::DragAction::COPY
+                    } else {
+                        gdk4::DragAction::empty()
+                    }
+                }
+            });
+            target.connect_drag_leave({
+                let destination = destination.clone();
+                let hovered = hovered.clone();
+                let env = env.clone();
+                move |_, _| {
+                    if hovered.replace(false)
+                        && let Ok(mut destination) = destination.try_borrow_mut()
+                    {
+                        destination.exit(&env);
+                    }
+                }
+            });
+            target.connect_drop({
+                let env = env.clone();
+                move |_, drop, x, y| {
+                    hovered.set(false);
+                    let Ok(mut destination) = destination.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(payload) = local_drag_payload(drop) else {
+                        return false;
+                    };
+                    if !destination.accepts(&payload) {
+                        return false;
+                    }
+                    destination.deliver(
+                        payload,
+                        DropInfo::new(Point::new(x as f32, y as f32)),
+                        &env,
+                    );
+                    drop.finish(gdk4::DragAction::COPY);
+                    true
+                }
+            });
+            widget.add_controller(target);
+        }
+        widget
+    }
+
+    fn hittable<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Hittable, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        let (initial, guard) = subscribe_then_get(metadata.value.enabled(), {
+            let widget = widget.clone();
+            move |ctx| {
+                let enabled = ctx.into_value();
+                let widget = widget.clone();
+                glib::idle_add_local_once(move || {
+                    widget.set_can_target(enabled);
+                    widget.set_sensitive(enabled);
+                });
+            }
+        });
+        widget.set_can_target(initial);
+        widget.set_sensitive(initial);
+        store_watcher_guard(&widget, Box::new(guard));
+        widget
+    }
+
+    fn focused<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Focused, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        attach_focus_metadata(widget, &metadata.value.0)
+    }
+
+    fn secure<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Secure, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn dynamic_range<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<DynamicRangeMetadata, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let content = metadata.content.realize(self, env, ());
+        let wrapper = wrap_for_metadata(&content);
+        let apply_range = |wrapper: &gtk4::Box, range: DynamicRange| match range {
+            DynamicRange::Standard => {
+                wrapper.add_css_class(CSS_CLASS_DYNAMIC_RANGE_SDR);
+                wrapper.remove_css_class(CSS_CLASS_DYNAMIC_RANGE_HDR);
+            }
+            DynamicRange::High => {
+                wrapper.add_css_class(CSS_CLASS_DYNAMIC_RANGE_HDR);
+                wrapper.remove_css_class(CSS_CLASS_DYNAMIC_RANGE_SDR);
+            }
+        };
+        let (initial, guard) = subscribe_then_get(metadata.value.range(), {
+            let wrapper = wrapper.clone();
+            move |ctx| {
+                let range = ctx.into_value();
+                let wrapper = wrapper.clone();
+                glib::idle_add_local_once(move || apply_range(&wrapper, range));
+            }
+        });
+        apply_range(&wrapper, initial);
+        store_watcher_guard(&wrapper, Box::new(guard));
+        wrapper.upcast()
+    }
+
+    #[cfg(waterui_feature = "dialog")]
+    fn dialog<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<waterui_controls::dialog::Dialog, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        crate::components::extras::attach_dialog(widget, metadata.value, env)
+    }
+
+    #[cfg(waterui_feature = "navigation")]
+    fn navigation_link_hint<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<waterui_navigation::NavigationLinkHint, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    #[cfg(waterui_feature = "navigation")]
+    fn navigation_transition_source<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<waterui_navigation::NavigationTransitionSource, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    #[cfg(waterui_feature = "navigation")]
+    fn navigation_transition_destination<C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<waterui_navigation::NavigationTransitionDestination, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    // ---- Parent metadata ----
+
+    fn mask<S: ChildView<Self>, C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Mask<S>, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        metadata.content.realize(self, env, ())
+    }
+
+    fn anchored_overlay<S: ChildView<Self>, C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<AnchoredOverlay<S>, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        crate::components::anchored_overlay::render_anchored_overlay(self, metadata, env)
+    }
+
+    fn sheet<S: ChildView<Self>, C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<Sheet<S>, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        attach_sheet(widget, metadata.value, env)
+    }
+
+    #[cfg(waterui_feature = "menu")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "GTK popover pointing rectangle uses integer logical pixels"
+    )]
+    fn resolved_context_menu<S: ChildView<Self>, C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<waterui_controls::context_menu::ResolvedContextMenu<S>, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        widget.set_can_target(true);
+        let items = metadata.value.items;
+        let popover_state: Rc<RefCell<Option<gtk4::Popover>>> = Rc::new(RefCell::new(None));
+        let click = gtk4::GestureClick::new();
+        click.set_button(3);
+        click.connect_pressed({
+            let widget = widget.clone();
+            let env = env.clone();
+            move |_, _, x, y| {
+                let entries = items.snapshot();
+                if entries.is_empty() {
+                    return;
+                }
+                if let Some(existing) = popover_state.borrow_mut().take() {
+                    existing.popdown();
+                    existing.unparent();
+                }
+                let popover = gtk4::Popover::new();
+                popover.set_has_arrow(true);
+                popover.set_parent(&widget);
+                popover.set_pointing_to(Some(&gdk4::Rectangle::new(x as i32, y as i32, 1, 1)));
+                rebuild_menu_popover(&popover, entries.clone(), &env);
+                arm_while_open(&popover, entries, &env);
+                popover.popup();
+                *popover_state.borrow_mut() = Some(popover);
+            }
+        });
+        widget.add_controller(click);
+        widget
+    }
+
+    #[cfg(waterui_feature = "snackbar")]
+    fn snackbar_host<S: ChildView<Self>, C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<waterui_controls::snackbar::SnackbarHostConfig<S>, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        let widget = metadata.content.realize(self, env, ());
+        crate::components::extras::attach_snackbar_host(widget, metadata.value, env)
+    }
+
+    // ---- Unrecognized payloads ----
+
+    fn provided<T: NativeView + 'static>(
+        &mut self,
+        _native: T,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        report_unprovided("waterui-gtk", core::any::type_name::<T>());
+        self.empty((), env, ())
+    }
+
+    fn provided_dyn(&mut self, native: ErasedPayload<'_>, env: &Environment, (): ()) -> Widget {
+        report_unprovided("waterui-gtk", native.type_name());
+        self.empty((), env, ())
+    }
+
+    fn provided_metadata<K: MetadataKey, C: ChildView<Self>>(
+        &mut self,
+        metadata: Metadata<K, C>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        report_unprovided("waterui-gtk", core::any::type_name::<K>());
+        metadata.content.realize(self, env, ())
+    }
+
+    fn provided_metadata_dyn(
+        &mut self,
+        metadata: ErasedPayload<'_>,
+        env: &Environment,
+        (): (),
+    ) -> Widget {
+        report_unprovided("waterui-gtk", metadata.type_name());
+        self.empty((), env, ())
     }
 }
 
@@ -2009,8 +2835,6 @@ mod focus_tests {
         gtk4::init().expect("GTK tests need a display; run them under xvfb-run");
     }
 
-    /// Pumps the default main context until `condition` holds, one iteration
-    /// at a time so GTK's map/focus event delivery gets to run.
     fn wait_until(mut condition: impl FnMut() -> bool) {
         let context = MainContext::default();
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -2020,7 +2844,6 @@ mod focus_tests {
         }
     }
 
-    /// Whether `anchor` still carries a deferred focus request.
     fn has_pending_focus_request(anchor: &impl ObjectExt) -> bool {
         // SAFETY: `FOCUS_REQUEST_PENDING_DATA_KEY` only ever stores
         // `PendingFocusRequest`, and the returned pointer is discarded after
@@ -2028,8 +2851,6 @@ mod focus_tests {
         unsafe { anchor.data::<PendingFocusRequest>(FOCUS_REQUEST_PENDING_DATA_KEY) }.is_some()
     }
 
-    /// A vertical box wrapping a marked `Entry`, mirroring the shape the real
-    /// `TextField` component emits (`container > label + marked entry`).
     fn labelled_entry() -> (gtk4::Box, gtk4::Entry) {
         let container = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         container.append(&gtk4::Label::new(Some("Field")));
@@ -2039,10 +2860,6 @@ mod focus_tests {
         (container, entry)
     }
 
-    /// Whether the window's surface reports the toplevel `FOCUSED` state.
-    /// `is-active` instead tracks the WM's `_NET_ACTIVE_WINDOW` hint and stays
-    /// false without a window manager, so the surface state is the condition
-    /// that matters under bare Xvfb.
     fn toplevel_focused(window: &gtk4::Window) -> bool {
         window
             .surface()
@@ -2050,21 +2867,12 @@ mod focus_tests {
             .is_some_and(|toplevel| toplevel.state().contains(gdk4::ToplevelState::FOCUSED))
     }
 
-    /// Presents `window` with `child` and waits until the toplevel is mapped
-    /// and holds keyboard focus. Under bare Xvfb there is no window manager,
-    /// so GDK's autofocus grants input focus to the mapped toplevel itself.
     fn present_active(window: &gtk4::Window, child: &Widget) {
         window.set_child(Some(child));
         window.present();
         wait_until(|| window.is_mapped() && toplevel_focused(window));
     }
 
-    /// Whether `anchor` or one of its descendants holds keyboard focus in
-    /// `window`, checked through the root's focus widget rather than
-    /// `has_focus` on the anchor: `gtk4::Entry` delegates focus to its
-    /// private `GtkText` and internal children are not reported by
-    /// `is_ancestor`, so `FOCUS_WITHIN` on the anchor is the observable
-    /// contract.
     fn focus_inside(_window: &gtk4::Window, anchor: &gtk4::Entry) -> bool {
         anchor_holds_focus(&anchor.clone().upcast::<Widget>())
     }
@@ -2118,8 +2926,6 @@ mod focus_tests {
         let window = gtk4::Window::new();
         present_active(&window, &vbox.upcast());
 
-        // GTK focuses the first focusable child on map; the write-back turns
-        // binding A on without any explicit request.
         wait_until(|| focus_inside(&window, &entry_a));
         wait_until(|| binding_a.snapshot());
         assert!(!binding_b.snapshot());
@@ -2127,7 +2933,6 @@ mod focus_tests {
         binding_b.set(true);
         wait_until(|| focus_inside(&window, &entry_b));
         wait_until(|| !focus_inside(&window, &entry_a));
-        // A losing focus writes false back through its own binding.
         wait_until(|| !binding_a.snapshot());
 
         binding_b.set(false);
@@ -2144,8 +2949,6 @@ mod focus_tests {
         let window = gtk4::Window::new();
         present_active(&window, &widget);
 
-        // GTK auto-focuses the first focusable child on map; the anchor's
-        // state-flags observer must write that back to the binding.
         wait_until(|| binding.snapshot());
         assert!(focus_inside(&window, &entry));
 
@@ -2217,10 +3020,6 @@ mod focus_tests {
 
         window.present();
         wait_until(|| entry.is_mapped());
-        // GTK still applies its own default focus to the first focusable
-        // child on map; the write-back reports it through the binding. The
-        // pending marker staying cleared is what proves our deferred path
-        // did not fire.
         wait_until(|| binding.snapshot());
         assert!(focus_inside(&window, &entry));
     }
@@ -2235,12 +3034,9 @@ mod focus_tests {
         let window = gtk4::Window::new();
         present_active(&window, &widget);
 
-        // GTK auto-focuses the first focusable child on map.
         wait_until(|| focus_inside(&window, &entry));
         wait_until(|| binding.snapshot());
 
-        // A redundant `set(true)` and a direct grab must not disturb the
-        // already-satisfied focus state.
         binding.set(true);
         assert!(entry.grab_focus());
         wait_until(|| focus_inside(&window, &entry));
@@ -2250,20 +3046,12 @@ mod focus_tests {
 
 #[cfg(test)]
 mod gesture_button_tests {
-    //! A tap observer installs a capture-phase `GtkGestureSingle` whose
-    //! `buttons` mask must deny a press it does not accept, releasing the
-    //! sequence to the next controller in the chain. GTK4 exposes no public
-    //! button-event injection (`gdk4::ButtonEvent` is not constructible and
-    //! the `gtk_test_*` entry points are gone), so the press is a real XTEST
-    //! click delivered by `xdotool`; the windowed test group serializes tests
-    //! that share the display's pointer.
-
     use std::cell::Cell;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
     use glib::MainContext;
-    use waterui::gesture::{Gesture, PointerButtons, TapGesture};
+    use waterui_interaction::gesture::{Gesture, PointerButtons, TapGesture};
 
     use super::*;
 
@@ -2284,13 +3072,12 @@ mod gesture_button_tests {
 
     fn flag_action(flag: &Rc<Cell<bool>>) -> Rc<RefCell<BoxedAction<()>>> {
         let flag = flag.clone();
-        Rc::new(RefCell::new(
-            Box::new(move |_: &Environment| flag.set(true)) as BoxedAction<()>,
-        ))
+        Rc::new(RefCell::new(Box::new(move |_: &Environment| {
+            flag.set(true);
+            Ok(())
+        }) as BoxedAction<()>))
     }
 
-    /// Sends `button`'s click to the center of the active window through
-    /// XTEST, so GTK dispatches a real button-press sequence.
     fn click_active_window_center(button: u32) {
         let output = Command::new("xdotool")
             .args(["getactivewindow", "getwindowgeometry", "--shell"])
@@ -2329,11 +3116,6 @@ mod gesture_button_tests {
         assert!(status.success(), "xdotool click failed");
     }
 
-    /// A MIDDLE-only tap on the parent and the default PRIMARY tap on its
-    /// child are both capture-phase controllers. The parent's middle press
-    /// claims the sequence; a primary press must be denied there and reach
-    /// the child's controller — before the denial the parent's early return
-    /// left the sequence claimed and starved the child.
     #[test]
     fn denied_button_sequence_reaches_child_controller() {
         init();
@@ -2363,7 +3145,6 @@ mod gesture_button_tests {
         window.set_child(Some(&parent));
         window.present();
         wait_until(|| window.is_mapped());
-        // Give the WM a beat to focus and place the toplevel before XTEST input.
         std::thread::sleep(Duration::from_millis(500));
         wait_until(|| {
             parent
