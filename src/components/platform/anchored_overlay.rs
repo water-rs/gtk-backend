@@ -79,7 +79,10 @@ pub(crate) fn render_anchored_overlay<S: ChildView<GtkRenderer>, C: ChildView<Gt
     };
 
     let dismiss = move || {
-        if let Some(popover) = popover_state.borrow_mut().take() {
+        // Release the `RefMut` before calling `popdown()`: GTK emits `closed`
+        // synchronously, which updates `is_presented` and re-enters `dismiss`.
+        let popover = popover_state.borrow_mut().take();
+        if let Some(popover) = popover {
             popover.popdown();
         }
     };
@@ -227,6 +230,6 @@ fn show_anchored_overlay(
         }
     });
 
+    *popover_state.borrow_mut() = Some(popover.clone());
     popover.popup();
-    *popover_state.borrow_mut() = Some(popover);
 }
