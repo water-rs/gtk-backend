@@ -31,6 +31,8 @@ pub mod components;
 pub mod layout;
 #[cfg(target_os = "linux")]
 mod menu_shortcuts;
+#[cfg(all(target_os = "linux", feature = "preview"))]
+pub mod preview;
 #[cfg(target_os = "linux")]
 pub mod renderer;
 // Plain geometry with no GTK in it, so it builds and tests on every host.

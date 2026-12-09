@@ -1,0 +1,16 @@
+[package]
+name = "waterui-gtk-gallery"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+waterui-gtk = { path = ".." }
+waterui-catalog = { version = "0.5.1", default-features = false, features = [
+    "containers",
+    "controls",
+    "effects",
+    "presentation",
+    "primitives",
+    "structure",
+] }
