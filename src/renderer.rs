@@ -965,7 +965,7 @@ impl NativeBackend for GtkRenderer {
     #[cfg(waterui_feature = "capture")]
     type Offscreen = GtkOffscreenRenderer;
 
-    fn with_family<R>(&mut self, f: impl for<'a> FnOnce(&mut Self::Backend<'a>) -> R) -> R {
+    fn with_family<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         f(self)
     }
 
