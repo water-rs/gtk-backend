@@ -34,8 +34,12 @@ fn apply_line_limit(label: &Label, limit: Option<std::num::NonZeroUsize>) {
 }
 
 /// Renders a `WaterUI` Text component as a GTK4 Label.
+#[allow(
+    clippy::too_many_lines,
+    reason = "cohesive label construction with reactive typography, font, and alignment watchers"
+)]
 pub(crate) fn render_text(
-    config: TextConfig,
+    config: &TextConfig,
     env: &Environment,
     _renderer: &mut GtkRenderer,
 ) -> Widget {
@@ -482,7 +486,7 @@ mod tests {
     fn render_label(env: &Environment, content: &str) -> Label {
         let mut renderer = GtkRenderer::new();
         let widget = render_text(
-            TextConfig::new(Computed::constant(StyledStr::from(String::from(content)))),
+            &TextConfig::new(Computed::constant(StyledStr::from(String::from(content)))),
             env,
             &mut renderer,
         );

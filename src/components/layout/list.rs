@@ -28,7 +28,7 @@ use crate::util::{store_watcher_guard, store_watcher_guards};
     reason = "one cohesive widget-construction pass; splitting it would scatter GTK setup order"
 )]
 pub(crate) fn render_list<C: ChildView<GtkRenderer>>(
-    config: ListConfig<C>,
+    config: &ListConfig<C>,
     env: &Environment,
     _renderer: &mut GtkRenderer,
 ) -> Widget {

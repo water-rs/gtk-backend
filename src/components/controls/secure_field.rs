@@ -16,7 +16,7 @@ use crate::util::store_watcher_guard;
 /// - Entry text changes update the `Binding<Secure>`
 /// - `Binding<Secure>` changes update the entry text
 pub(crate) fn render_secure_field<C: ChildView<GtkRenderer>>(
-    config: SecureFieldConfig<C>,
+    config: &SecureFieldConfig<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {

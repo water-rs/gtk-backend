@@ -17,7 +17,7 @@ const ANGULAR_SEGMENTS: usize = 720;
 
 /// Renders a `WaterUI` `Gradient` as a reactive Cairo `DrawingArea`.
 pub(crate) fn render_gradient(
-    gradient: Gradient,
+    gradient: &Gradient,
     env: &Environment,
     _renderer: &mut GtkRenderer,
 ) -> Widget {

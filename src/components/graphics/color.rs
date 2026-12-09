@@ -29,7 +29,11 @@ fn apply_color(css: &ScopedCss, resolved: WorkingColor) {
 }
 
 /// Renders a `WaterUI` `Color` as a styled GTK4 box.
-pub(crate) fn render_color(color: Color, env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
+pub(crate) fn render_color(
+    color: &Color,
+    env: &Environment,
+    _renderer: &mut GtkRenderer,
+) -> Widget {
     let resolved = color.resolve(env);
     let (widget, css) = color_widget();
     let (initial, guard) = subscribe_then_get(&resolved, {

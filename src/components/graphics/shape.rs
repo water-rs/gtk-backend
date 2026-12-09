@@ -20,7 +20,7 @@ use crate::util::{store_watcher_guard, store_watcher_guards, subscribe_then_get}
 
 /// Renders a filled `ResolvedShape` as a Cairo `DrawingArea`.
 pub(crate) fn render_shape(
-    resolved: ResolvedShape,
+    resolved: &ResolvedShape,
     _env: &Environment,
     _renderer: &mut GtkRenderer,
 ) -> Widget {
@@ -66,7 +66,7 @@ pub(crate) fn render_shape(
 
 /// Renders a stroked `ResolvedStrokedShape` as a Cairo `DrawingArea`.
 pub(crate) fn render_stroked_shape(
-    resolved: ResolvedStrokedShape,
+    resolved: &ResolvedStrokedShape,
     _env: &Environment,
     _renderer: &mut GtkRenderer,
 ) -> Widget {

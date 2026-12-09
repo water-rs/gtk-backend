@@ -31,7 +31,7 @@ fn item_label(item: &PickerItem<Id>, env: &Environment) -> String {
     reason = "widget-model indices are bounded by the collection length"
 )]
 pub(crate) fn render_picker<C: ChildView<GtkRenderer>>(
-    config: PickerConfig<C>,
+    config: &PickerConfig<C>,
     env: &Environment,
     _renderer: &mut GtkRenderer,
 ) -> Widget {
@@ -139,7 +139,7 @@ pub(crate) fn render_picker<C: ChildView<GtkRenderer>>(
 /// Renders a [`PickerStyle::Radio`] picker as a vertical group of
 /// `CheckButton`s. Grouped check buttons adopt the radio appearance and
 /// enforce single selection through GTK itself.
-fn render_radio_group<C>(env: &Environment, config: PickerConfig<C>) -> Widget {
+fn render_radio_group<C>(env: &Environment, config: &PickerConfig<C>) -> Widget {
     let container = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
     container.set_accessible_role(gtk4::AccessibleRole::RadioGroup);
     {

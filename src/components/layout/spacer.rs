@@ -51,7 +51,7 @@ fn spacer_size(widget: &Widget, min_length: f32) -> Size {
 /// this and overrides it. The stretch claim is the view's declared
 /// [`StretchAxis::MainAxis`], recorded on the widget at render time.
 pub(crate) fn render_spacer(
-    spacer: Spacer,
+    spacer: &Spacer,
     _env: &Environment,
     _renderer: &mut GtkRenderer,
 ) -> Widget {

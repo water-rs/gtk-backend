@@ -1052,7 +1052,8 @@ fn build_gl_texture(
     }
 }
 
-pub(crate) fn render_filtered<C: ChildView<GtkRenderer>>(
+/// Renders a `FilteredView` into a GTK filtered host widget.
+pub fn render_filtered<C: ChildView<GtkRenderer>>(
     view: FilteredView<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,

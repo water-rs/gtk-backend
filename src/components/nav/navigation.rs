@@ -235,12 +235,6 @@ pub(crate) fn render_navigation_view<C: ChildView<GtkRenderer>>(
 /// moment, so this is set before each push and pop rather than once.
 fn apply_stack_transition(stack: &gtk4::Stack, transition: NativeNavigationTransition) {
     match transition {
-        // GTK has no shared-element transition, so a zoom arrives as the
-        // platform default rather than as nothing at all.
-        NativeNavigationTransition::Automatic | NativeNavigationTransition::Zoom(_) => {
-            stack.set_transition_type(gtk4::StackTransitionType::SlideLeftRight);
-            stack.set_transition_duration(250);
-        }
         NativeNavigationTransition::Fade => {
             stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
             stack.set_transition_duration(250);
@@ -249,6 +243,8 @@ fn apply_stack_transition(stack: &gtk4::Stack, transition: NativeNavigationTrans
             stack.set_transition_type(gtk4::StackTransitionType::None);
             stack.set_transition_duration(0);
         }
+        // GTK has no shared-element transition, so Automatic, Zoom, and future
+        // transitions arrive as the platform default slide.
         _ => {
             stack.set_transition_type(gtk4::StackTransitionType::SlideLeftRight);
             stack.set_transition_duration(250);

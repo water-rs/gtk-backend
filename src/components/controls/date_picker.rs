@@ -12,7 +12,7 @@ use crate::util::store_watcher_guard;
 
 /// Renders a `WaterUI` `DatePicker` as a GTK4 `Calendar`.
 pub(crate) fn render_date_picker<C: ChildView<GtkRenderer>>(
-    config: DatePickerConfig<C>,
+    config: &DatePickerConfig<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {

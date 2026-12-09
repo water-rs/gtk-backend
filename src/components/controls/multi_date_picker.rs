@@ -19,7 +19,7 @@ use crate::util::store_watcher_guards;
     reason = "widget-model indices are bounded by the collection length"
 )]
 pub(crate) fn render_multi_date_picker<C: ChildView<GtkRenderer>>(
-    config: MultiDatePickerConfig<C>,
+    config: &MultiDatePickerConfig<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {

@@ -718,8 +718,7 @@ mod tests {
 
         fn explicit_vertical_alignments(&self) -> Vec<VerticalAlignment> {
             self.vertical_guide
-                .map(|(alignment, _)| vec![alignment])
-                .unwrap_or_default()
+                .map_or_else(Vec::new, |(alignment, _)| vec![alignment])
         }
 
         fn explicit_vertical(

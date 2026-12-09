@@ -106,7 +106,7 @@ impl SubView for FixedSizeSubView {
 impl GtkSubView {
     /// Creates a new `GtkSubView` wrapping the given widget.
     #[must_use]
-    pub fn new(widget: Widget, stretch_axis: StretchAxis) -> Self {
+    pub const fn new(widget: Widget, stretch_axis: StretchAxis) -> Self {
         Self::with_memo(widget, stretch_axis, None)
     }
 
@@ -114,7 +114,7 @@ impl GtkSubView {
     /// probed once per distinct proposal across the whole pass instead of
     /// once per calling ancestor.
     #[must_use]
-    pub fn with_memo(
+    pub const fn with_memo(
         widget: Widget,
         stretch_axis: StretchAxis,
         memo: Option<LayoutMeasureMemo>,

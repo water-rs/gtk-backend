@@ -92,7 +92,7 @@ const CSS_CLASS_SCALE: &str = "waterui-metadata-scale";
 const CSS_CLASS_ROTATION: &str = "waterui-metadata-rotation";
 const CSS_CLASS_OFFSET: &str = "waterui-metadata-offset";
 
-fn gtk_accessibility_role(role: &AccessibilityRole) -> gtk4::AccessibleRole {
+const fn gtk_accessibility_role(role: &AccessibilityRole) -> gtk4::AccessibleRole {
     match role {
         AccessibilityRole::Button => gtk4::AccessibleRole::Button,
         AccessibilityRole::Link => gtk4::AccessibleRole::Link,
@@ -965,7 +965,7 @@ impl NativeBackend for GtkRenderer {
     #[cfg(waterui_feature = "capture")]
     type Offscreen = GtkOffscreenRenderer;
 
-    fn with_family<R>(&mut self, f: impl for<'a> FnOnce(&mut Self) -> R) -> R {
+    fn with_family<R>(&mut self, f: impl for<'a> FnOnce(&mut Self::Backend<'a>) -> R) -> R {
         f(self)
     }
 
@@ -995,7 +995,7 @@ impl NativeBackend for GtkRenderer {
 
     fn text(&mut self, native: TextConfig, env: &Environment, (): ()) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::text::render_text(native, env, self)
+        crate::components::text::render_text(&native, env, self)
     }
 
     #[cfg(waterui_feature = "highlight")]
@@ -1006,7 +1006,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::extras::render_code(native, env, self)
+        crate::components::extras::render_code(&native, env, self)
     }
 
     fn label(&mut self, native: Str, _env: &Environment, (): ()) -> Widget {
@@ -1016,12 +1016,12 @@ impl NativeBackend for GtkRenderer {
 
     fn color(&mut self, native: Color, env: &Environment, (): ()) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::color::render_color(native, env, self)
+        crate::components::color::render_color(&native, env, self)
     }
 
     fn spacer(&mut self, native: Spacer, env: &Environment, (): ()) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::spacer::render_spacer(native, env, self)
+        crate::components::spacer::render_spacer(&native, env, self)
     }
 
     fn divider(&mut self, native: Divider, env: &Environment, (): ()) -> Widget {
@@ -1031,17 +1031,17 @@ impl NativeBackend for GtkRenderer {
 
     fn shape(&mut self, native: ResolvedShape, env: &Environment, (): ()) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::shape::render_shape(native, env, self)
+        crate::components::shape::render_shape(&native, env, self)
     }
 
     fn stroked_shape(&mut self, native: ResolvedStrokedShape, env: &Environment, (): ()) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::shape::render_stroked_shape(native, env, self)
+        crate::components::shape::render_stroked_shape(&native, env, self)
     }
 
     fn gradient(&mut self, native: Gradient, env: &Environment, (): ()) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::gradient::render_gradient(native, env, self)
+        crate::components::gradient::render_gradient(&native, env, self)
     }
 
     #[cfg(any(waterui_feature = "gpu", waterui_feature = "cpu"))]
@@ -1292,7 +1292,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::text_field::render_text_field(native, env, self)
+        crate::components::text_field::render_text_field(&native, env, self)
     }
 
     #[cfg(waterui_feature = "secure-field")]
@@ -1303,7 +1303,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::secure_field::render_secure_field(native, env, self)
+        crate::components::secure_field::render_secure_field(&native, env, self)
     }
 
     #[cfg(waterui_feature = "picker")]
@@ -1314,7 +1314,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::picker::render_picker(native, env, self)
+        crate::components::picker::render_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "color-picker")]
@@ -1325,7 +1325,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::color_picker::render_color_picker(native, env, self)
+        crate::components::color_picker::render_color_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "date-picker")]
@@ -1336,7 +1336,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::date_picker::render_date_picker(native, env, self)
+        crate::components::date_picker::render_date_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "multi-date-picker")]
@@ -1347,7 +1347,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::multi_date_picker::render_multi_date_picker(native, env, self)
+        crate::components::multi_date_picker::render_multi_date_picker(&native, env, self)
     }
 
     #[cfg(waterui_feature = "calendar")]
@@ -1358,7 +1358,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::extras::render_calendar(native, env, self)
+        crate::components::extras::render_calendar(&native, env, self)
     }
 
     #[cfg(waterui_feature = "menu")]
@@ -1369,7 +1369,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::menu::render_menu(native, env, self)
+        crate::components::menu::render_menu(&native, env, self)
     }
 
     fn scroll<C: ChildView<Self>>(
@@ -1451,7 +1451,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         self.record_leaf_axis(NativeView::stretch_axis(&native));
-        crate::components::list::render_list(native, env, self)
+        crate::components::list::render_list(&native, env, self)
     }
 
     #[cfg(waterui_feature = "list")]
@@ -2107,7 +2107,7 @@ impl NativeBackend for GtkRenderer {
             }
         });
         let offsets = Rc::new(ReactiveAxisPair::default());
-        let (initial_ox, ox_guard) = subscribe_then_get(shadow.offset_x(), {
+        let (initial_horizontal, horizontal_guard) = subscribe_then_get(shadow.offset_x(), {
             let weak = Rc::clone(&weak);
             let offsets = Rc::clone(&offsets);
             move |ctx| {
@@ -2124,8 +2124,8 @@ impl NativeBackend for GtkRenderer {
                 }
             }
         });
-        offsets.update_x(initial_ox);
-        let (initial_oy, oy_guard) = subscribe_then_get(shadow.offset_y(), {
+        offsets.update_x(initial_horizontal);
+        let (initial_vertical, vertical_guard) = subscribe_then_get(shadow.offset_y(), {
             let weak = Rc::clone(&weak);
             let offsets = Rc::clone(&offsets);
             move |ctx| {
@@ -2142,7 +2142,7 @@ impl NativeBackend for GtkRenderer {
                 }
             }
         });
-        offsets.update_y(initial_oy);
+        offsets.update_y(initial_vertical);
         let (initial_radius, radius_guard) = subscribe_then_get(shadow.radius(), {
             let weak = Rc::clone(&weak);
             move |ctx| {
@@ -2164,8 +2164,8 @@ impl NativeBackend for GtkRenderer {
         let wrapper = WuiShadow::new(
             kind,
             commands,
-            initial_ox,
-            initial_oy,
+            initial_horizontal,
+            initial_vertical,
             initial_radius,
             to_rgba(initial_color),
             &content,
@@ -2175,8 +2175,8 @@ impl NativeBackend for GtkRenderer {
             &wrapper,
             vec![
                 Box::new(color_guard),
-                Box::new(ox_guard),
-                Box::new(oy_guard),
+                Box::new(horizontal_guard),
+                Box::new(vertical_guard),
                 Box::new(radius_guard),
             ],
         );
@@ -2202,7 +2202,6 @@ impl NativeBackend for GtkRenderer {
         )));
 
         let apply = {
-            let scoped_css = scoped_css.clone();
             let state = Rc::clone(&state);
             Rc::new(move || {
                 let (color, width, radius) = *state.borrow();
@@ -2783,7 +2782,7 @@ impl NativeBackend for GtkRenderer {
         (): (),
     ) -> Widget {
         let widget = metadata.content.realize(self, env, ());
-        crate::components::extras::attach_snackbar_host(widget, metadata.value, env)
+        crate::components::extras::attach_snackbar_host(&widget, &metadata.value, env)
     }
 
     // ---- Unrecognized payloads ----

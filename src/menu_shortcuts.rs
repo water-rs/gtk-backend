@@ -249,7 +249,7 @@ pub fn arm_menu_bar(
 /// unregisters it. The items are read at dispatch, so item edits apply.
 pub fn arm_while_mapped<S: 'static>(
     widget: &impl IsA<gtk4::Widget>,
-    items: Computed<Vec<ResolvedMenuItem<S>>>,
+    items: &Computed<Vec<ResolvedMenuItem<S>>>,
     env: &Environment,
 ) {
     let items: Computed<Vec<ResolvedMenuItem<NoopSlot>>> = items

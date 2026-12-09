@@ -23,7 +23,7 @@ use crate::util::store_watcher_guards;
 /// - Entry text changes update the `Binding<StyledStr>` as plain text
 /// - `Binding<StyledStr>` changes update the entry text from plain representation
 pub(crate) fn render_text_field<C: ChildView<GtkRenderer>>(
-    config: TextFieldConfig<C>,
+    config: &TextFieldConfig<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {
@@ -41,7 +41,7 @@ pub(crate) fn render_text_field<C: ChildView<GtkRenderer>>(
 
     let selection_menu = config.selection_menu().clone();
     let binding = config.value().clone();
-    let prompt = config.prompt().content().clone();
+    let prompt = config.prompt().content();
     let on_submit = config.on_submit().cloned();
 
     // Set placeholder text

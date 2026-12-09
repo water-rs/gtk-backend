@@ -24,12 +24,12 @@ use crate::util::{ScopedCss, store_watcher_guard, store_watcher_guards, subscrib
 
 #[cfg(waterui_feature = "highlight")]
 pub(crate) fn render_code(
-    config: waterui_text::code::CodeConfig,
+    config: &waterui_text::code::CodeConfig,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {
     let highlighted = config.highlighted(env);
-    let text_widget = render_text(TextConfig::new(highlighted), env, renderer);
+    let text_widget = render_text(&TextConfig::new(highlighted), env, renderer);
     let scroller = gtk4::ScrolledWindow::builder()
         .hscrollbar_policy(gtk4::PolicyType::Automatic)
         .vscrollbar_policy(gtk4::PolicyType::Never)
@@ -50,28 +50,32 @@ pub(crate) fn render_avatar<C: ChildView<GtkRenderer>>(
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {
-    let inner: Widget = if let Some(fallback) = config.take_fallback() {
-        renderer.render_child(fallback, env)
-    } else if let Some(monogram) = config.monogram().cloned() {
-        let label = gtk4::Label::new(None);
-        label.set_halign(Align::Center);
-        label.set_valign(Align::Center);
-        let (initial, guard) = subscribe_then_get(&monogram, {
-            let label = label.clone();
-            move |ctx| {
-                let text = ctx.into_value();
-                let label = label.clone();
-                glib::idle_add_local_once(move || {
-                    label.set_text(text.as_str());
-                });
-            }
-        });
-        label.set_text(initial.as_str());
-        store_watcher_guard(&label, Box::new(guard));
-        label.upcast()
-    } else {
-        gtk4::Box::new(Orientation::Horizontal, 0).upcast()
-    };
+    let inner: Widget = config.take_fallback().map_or_else(
+        || {
+            config.monogram().cloned().map_or_else(
+                || gtk4::Box::new(Orientation::Horizontal, 0).upcast(),
+                |monogram| {
+                    let label = gtk4::Label::new(None);
+                    label.set_halign(Align::Center);
+                    label.set_valign(Align::Center);
+                    let (initial, guard) = subscribe_then_get(&monogram, {
+                        let label = label.clone();
+                        move |ctx| {
+                            let text = ctx.into_value();
+                            let label = label.clone();
+                            glib::idle_add_local_once(move || {
+                                label.set_text(text.as_str());
+                            });
+                        }
+                    });
+                    label.set_text(initial.as_str());
+                    store_watcher_guard(&label, Box::new(guard));
+                    label.upcast()
+                },
+            )
+        },
+        |fallback| renderer.render_child(fallback, env),
+    );
 
     let side = config.side();
     let container = gtk4::Box::new(Orientation::Horizontal, 0);
@@ -142,17 +146,16 @@ pub(crate) fn render_card<C: ChildView<GtkRenderer>>(
 ) -> Widget {
     let container = gtk4::Box::new(Orientation::Vertical, 6);
     container.add_css_class("card");
-    match config.style {
-        CardStyle::Outlined => container.add_css_class("frame"),
-        CardStyle::Automatic | CardStyle::Elevated | CardStyle::Filled | _ => {}
+    if config.style == CardStyle::Outlined {
+        container.add_css_class("frame");
     }
     if let Some(title) = config.title {
-        let title_widget = render_text(title.resolve(env), env, renderer);
+        let title_widget = render_text(&title.resolve(env), env, renderer);
         title_widget.add_css_class("heading");
         container.append(&title_widget);
     }
     if let Some(subtitle) = config.subtitle {
-        let subtitle_widget = render_text(subtitle.resolve(env), env, renderer);
+        let subtitle_widget = render_text(&subtitle.resolve(env), env, renderer);
         subtitle_widget.add_css_class("dim-label");
         container.append(&subtitle_widget);
     }
@@ -167,32 +170,32 @@ pub(crate) fn render_disclosure<C: ChildView<GtkRenderer>>(
     renderer: &mut GtkRenderer,
 ) -> Widget {
     let (header, content_builder, expanded) = config.into_parts();
-    let expander = gtk4::Expander::new(None);
+    let disclosure = gtk4::Expander::new(None);
     let header_widget = renderer.render_child(header.build(), env);
-    expander.set_label_widget(Some(&header_widget));
+    disclosure.set_label_widget(Some(&header_widget));
 
     let syncing = Rc::new(Cell::new(false));
     let built = Rc::new(Cell::new(false));
     let env_clone = env.clone();
     let ensure_content = Rc::new({
-        let expander = expander.clone();
+        let disclosure = disclosure.clone();
         let built = Rc::clone(&built);
         move || {
             if !built.replace(true) {
                 let mut child_renderer = GtkRenderer::new();
                 let child = child_renderer.render_child(content_builder.build(), &env_clone);
-                expander.set_child(Some(&child));
+                disclosure.set_child(Some(&child));
             }
         }
     });
 
     let (initial_expanded, guard) = subscribe_then_get(&expanded, {
-        let expander = expander.clone();
+        let disclosure = disclosure.clone();
         let syncing = Rc::clone(&syncing);
         let ensure_content = Rc::clone(&ensure_content);
         move |ctx| {
             let is_expanded = ctx.into_value();
-            let expander = expander.clone();
+            let disclosure = disclosure.clone();
             let syncing = Rc::clone(&syncing);
             let ensure_content = Rc::clone(&ensure_content);
             glib::idle_add_local_once(move || {
@@ -200,7 +203,7 @@ pub(crate) fn render_disclosure<C: ChildView<GtkRenderer>>(
                     ensure_content();
                 }
                 syncing.set(true);
-                expander.set_expanded(is_expanded);
+                disclosure.set_expanded(is_expanded);
                 syncing.set(false);
             });
         }
@@ -210,11 +213,10 @@ pub(crate) fn render_disclosure<C: ChildView<GtkRenderer>>(
         ensure_content();
     }
     syncing.set(true);
-    expander.set_expanded(initial_expanded);
+    disclosure.set_expanded(initial_expanded);
     syncing.set(false);
 
-    expander.connect_expanded_notify({
-        let expanded = expanded.clone();
+    disclosure.connect_expanded_notify({
         let syncing = Rc::clone(&syncing);
         let ensure_content = Rc::clone(&ensure_content);
         move |exp| {
@@ -231,13 +233,13 @@ pub(crate) fn render_disclosure<C: ChildView<GtkRenderer>>(
         }
     });
 
-    store_watcher_guard(&expander, Box::new(guard));
-    expander.upcast()
+    store_watcher_guard(&disclosure, Box::new(guard));
+    disclosure.upcast()
 }
 
 #[cfg(waterui_feature = "calendar")]
 pub(crate) fn render_calendar<C: ChildView<GtkRenderer>>(
-    config: waterui_form::calendar::CalendarConfig<C>,
+    config: &waterui_form::calendar::CalendarConfig<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {
@@ -304,6 +306,10 @@ pub(crate) fn render_calendar<C: ChildView<GtkRenderer>>(
     root.upcast()
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "cohesive GTK stack, switcher, and reactive selection wiring for Pager"
+)]
 pub(crate) fn render_pager<C: ChildView<GtkRenderer>>(
     config: PagerConfig<C>,
     env: &Environment,
@@ -399,7 +405,6 @@ pub(crate) fn render_pager<C: ChildView<GtkRenderer>>(
     });
 
     let (_, selection_guard) = subscribe_then_get(&selection, {
-        let stack = stack.clone();
         let syncing = Rc::clone(&syncing);
         move |ctx| {
             let id = ctx.into_value();
@@ -448,24 +453,24 @@ pub(crate) fn render_resizable_split<C: ChildView<GtkRenderer>>(
 
     let mut iter = pane_widgets.into_iter().rev();
     let mut current = iter.next().expect("at least two panes");
-    let mut paneds = Vec::new();
+    let mut splits = Vec::new();
     for widget in iter {
-        let paned = gtk4::Paned::new(gtk_orientation);
-        paned.set_hexpand(true);
-        paned.set_vexpand(true);
-        paned.set_start_child(Some(&widget));
-        paned.set_end_child(Some(&current));
-        paned.set_resize_start_child(true);
-        paned.set_resize_end_child(true);
-        paned.set_shrink_start_child(false);
-        paned.set_shrink_end_child(false);
-        paneds.push(paned.clone());
-        current = paned.upcast();
+        let split = gtk4::Paned::new(gtk_orientation);
+        split.set_hexpand(true);
+        split.set_vexpand(true);
+        split.set_start_child(Some(&widget));
+        split.set_end_child(Some(&current));
+        split.set_resize_start_child(true);
+        split.set_resize_end_child(true);
+        split.set_shrink_start_child(false);
+        split.set_shrink_end_child(false);
+        splits.push(split.clone());
+        current = split.upcast();
     }
 
     // Keep divider binding observed on the root widget so external updates
     // remain wired if needed.
-    if let Some(root_paned) = paneds.last().cloned() {
+    if let Some(root_paned) = splits.last().cloned() {
         let (_, guard) = subscribe_then_get(&dividers, {
             let root_paned = root_paned.clone();
             move |ctx| {
@@ -505,7 +510,7 @@ pub(crate) fn render_list_row<C: ChildView<GtkRenderer>>(
 ) -> Widget {
     let (label, value, layout, value_color) = config.into_parts();
     let label_widget = renderer.render_child(label.build(), env);
-    let value_widget = render_text(value.resolve(env), env, renderer);
+    let value_widget = render_text(&value.resolve(env), env, renderer);
 
     if let Some(color) = value_color {
         let scoped = ScopedCss::attach(
@@ -531,15 +536,6 @@ pub(crate) fn render_list_row<C: ChildView<GtkRenderer>>(
     }
 
     let container = match layout {
-        waterui_controls::list::RowLayout::Inline => {
-            let row = gtk4::Box::new(Orientation::Horizontal, 8);
-            label_widget.set_hexpand(true);
-            label_widget.set_halign(Align::Start);
-            value_widget.set_halign(Align::End);
-            row.append(&label_widget);
-            row.append(&value_widget);
-            row
-        }
         waterui_controls::list::RowLayout::Detail => {
             let col = gtk4::Box::new(Orientation::Vertical, 2);
             label_widget.set_halign(Align::Start);
@@ -578,7 +574,7 @@ pub(crate) fn render_table<C: ChildView<GtkRenderer>>(
     let header_row = gtk4::Box::new(Orientation::Horizontal, 8);
     header_row.set_homogeneous(true);
     for (col_idx, column) in config.columns().iter().enumerate() {
-        let label_widget = render_text(column.label().resolve(env), env, renderer);
+        let label_widget = render_text(&column.label().resolve(env), env, renderer);
         if column.is_sortable() {
             let btn = gtk4::Button::new();
             btn.set_has_frame(false);
@@ -701,7 +697,7 @@ mod report_size_imp {
 
 glib::wrapper! {
     /// A transparent wrapper that reports its allocated size to a `ReportSize` binding.
-    pub(crate) struct WuiReportSize(ObjectSubclass<report_size_imp::WuiReportSize>)
+    pub struct WuiReportSize(ObjectSubclass<report_size_imp::WuiReportSize>)
         @extends Widget,
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
@@ -731,7 +727,6 @@ pub(crate) fn attach_dialog(
     let present = Rc::new({
         let widget = widget.clone();
         let dialog = Rc::clone(&dialog);
-        let env = env.clone();
         let active = Rc::clone(&active);
         move || {
             if active.replace(true) {
@@ -827,7 +822,6 @@ pub(crate) fn attach_sheet<S: ChildView<GtkRenderer>>(
     let sync = Rc::new({
         let widget = widget.clone();
         let sheet = Rc::clone(&sheet);
-        let env = env.clone();
         let window_slot = Rc::clone(&window_slot);
         move |presented: bool| {
             if presented {
@@ -891,13 +885,13 @@ pub(crate) fn attach_sheet<S: ChildView<GtkRenderer>>(
 
 #[cfg(waterui_feature = "snackbar")]
 pub(crate) fn attach_snackbar_host<S: ChildView<GtkRenderer>>(
-    content: Widget,
-    config: waterui_controls::snackbar::SnackbarHostConfig<S>,
+    content: &Widget,
+    config: &waterui_controls::snackbar::SnackbarHostConfig<S>,
     env: &Environment,
 ) -> Widget {
     let overlay = gtk4::Overlay::new();
-    overlay.set_child(Some(&content));
-    transparent_to_content(overlay.upcast_ref(), &content);
+    overlay.set_child(Some(content));
+    transparent_to_content(overlay.upcast_ref(), content);
 
     let top_box = gtk4::Box::new(Orientation::Vertical, 6);
     top_box.set_halign(Align::Center);
@@ -912,8 +906,6 @@ pub(crate) fn attach_snackbar_host<S: ChildView<GtkRenderer>>(
     overlay.add_overlay(&bottom_box);
 
     let rebuild = Rc::new({
-        let top_box = top_box.clone();
-        let bottom_box = bottom_box.clone();
         let env = env.clone();
         move |items: Vec<waterui_controls::snackbar::SnackbarPresentation<S>>| {
             while let Some(child) = top_box.first_child() {
@@ -932,7 +924,7 @@ pub(crate) fn attach_snackbar_host<S: ChildView<GtkRenderer>>(
                     let icon_widget = item_renderer.render_child(icon.build(), &env);
                     row.append(&icon_widget);
                 }
-                let msg = render_text(item.message().resolve(&env), &env, &mut item_renderer);
+                let msg = render_text(&item.message().resolve(&env), &env, &mut item_renderer);
                 row.append(&msg);
                 if let Some(action) = item.action() {
                     let label = action

@@ -190,7 +190,7 @@ impl HostedLeaf {
         }
     }
 
-    fn wants_input_events(&self) -> bool {
+    const fn wants_input_events(&self) -> bool {
         match self {
             Self::Content { view, .. } => view.wants_input_events(),
             Self::Canvas { view, .. } => view.wants_input_events(),
@@ -244,7 +244,8 @@ impl HostedLeaf {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
-        reason = "physical pixels and the backing scale become f32 layout points"
+        clippy::too_many_lines,
+        reason = "physical pixels and the backing scale become f32 layout points; all three GPU leaf variants share one preparation pass"
     )]
     fn prepare(
         &mut self,

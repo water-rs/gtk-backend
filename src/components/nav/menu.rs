@@ -20,7 +20,7 @@ use crate::util::{store_watcher_guard, store_watcher_guards};
 
 /// Renders a `ResolvedMenu` as a GTK4 `MenuButton` with a reactive popover.
 pub(crate) fn render_menu<C: ChildView<GtkRenderer>>(
-    menu: ResolvedMenu<C>,
+    menu: &ResolvedMenu<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {
@@ -33,7 +33,7 @@ pub(crate) fn render_menu<C: ChildView<GtkRenderer>>(
     dispatch_in_popover(&popover, env);
 
     rebuild_menu_popover(&popover, menu.items.snapshot(), env);
-    arm_while_mapped(&button, menu.items.clone(), env);
+    arm_while_mapped(&button, &menu.items, env);
 
     let guard = menu.items.watch({
         let popover = popover;

@@ -13,7 +13,7 @@ use crate::util::store_watcher_guard;
 
 /// Renders a `WaterUI` `ColorPicker` as a GTK4 `ColorDialogButton`.
 pub(crate) fn render_color_picker<C: ChildView<GtkRenderer>>(
-    config: ColorPickerConfig<C>,
+    config: &ColorPickerConfig<C>,
     env: &Environment,
     renderer: &mut GtkRenderer,
 ) -> Widget {
