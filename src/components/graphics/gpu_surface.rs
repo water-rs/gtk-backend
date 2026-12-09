@@ -199,11 +199,11 @@ impl HostedLeaf {
     }
 
     fn input(&self, event: &SurfaceInputEvent) {
-        match self {
+        let _ = match self {
             Self::Content { view, .. } => view.input(event),
             Self::Canvas { view, .. } => view.input(event),
             Self::External { view, .. } => view.input(event),
-        }
+        };
     }
 
     /// Installs the canvas's invalidation callback — the wake that asks the
