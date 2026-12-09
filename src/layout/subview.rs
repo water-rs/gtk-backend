@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gtk4::Widget;
 use gtk4::prelude::*;
-use waterui_core::MainThreadBound;
 use waterui_core::layout::{
-    ProposalSize, Size, StretchAxis, SubView, VerticalAlignment, ViewDimensions,
+    LayoutError, ProposalSize, Rect, ResolvedExtent, Size, StretchAxis, SubView, VerticalAlignment,
+    ViewDimensions,
 };
 
 use crate::components::fixed_container_widget::WuiFixedContainer;
@@ -52,11 +52,11 @@ pub(crate) fn layout_measure_key(widget: &Widget, proposal: ProposalSize) -> Lay
 /// This allows `waterui-layout` algorithms to measure GTK widgets
 /// without knowing about GTK internals.
 ///
-/// GTK widget measurement is main-thread only, so the widget is confined in a
-/// [`MainThreadBound`].
+/// `SubView` is single-threaded by contract, matching GTK's main-thread widget
+/// confinement.
 #[derive(Debug)]
 pub struct GtkSubView {
-    widget: MainThreadBound<Widget>,
+    widget: Widget,
     stretch_axis: StretchAxis,
     memo: Option<LayoutMeasureMemo>,
 }
@@ -86,6 +86,14 @@ impl SubView for FixedSizeSubView {
         ViewDimensions::new(self.size)
     }
 
+    fn resolve_extent(
+        &self,
+        bounds: Rect,
+        _proposal: ProposalSize,
+    ) -> Result<ResolvedExtent, LayoutError> {
+        ResolvedExtent::centred(bounds, self.size)
+    }
+
     fn stretch_axis(&self) -> StretchAxis {
         self.stretch_axis
     }
@@ -98,7 +106,7 @@ impl SubView for FixedSizeSubView {
 impl GtkSubView {
     /// Creates a new `GtkSubView` wrapping the given widget.
     #[must_use]
-    pub fn new(widget: Widget, stretch_axis: StretchAxis) -> Self {
+    pub const fn new(widget: Widget, stretch_axis: StretchAxis) -> Self {
         Self::with_memo(widget, stretch_axis, None)
     }
 
@@ -106,25 +114,21 @@ impl GtkSubView {
     /// probed once per distinct proposal across the whole pass instead of
     /// once per calling ancestor.
     #[must_use]
-    pub fn with_memo(
+    pub const fn with_memo(
         widget: Widget,
         stretch_axis: StretchAxis,
         memo: Option<LayoutMeasureMemo>,
     ) -> Self {
         Self {
-            widget: MainThreadBound::new(widget),
+            widget,
             stretch_axis,
             memo,
         }
     }
 
     /// Returns a reference to the underlying GTK widget.
-    ///
-    /// # Panics
-    ///
-    /// Panics when called off the main thread.
     #[must_use]
-    pub fn widget(&self) -> &Widget {
+    pub const fn widget(&self) -> &Widget {
         &self.widget
     }
 }
@@ -320,6 +324,17 @@ impl SubView for GtkSubView {
             self.stretch_axis,
             self.memo.as_ref(),
         )
+    }
+
+    fn resolve_extent(
+        &self,
+        bounds: Rect,
+        proposal: ProposalSize,
+    ) -> Result<ResolvedExtent, LayoutError> {
+        if let Some(container) = self.widget.downcast_ref::<WuiFixedContainer>() {
+            return container.layout_resolve_extent_shared(bounds, proposal, self.memo.as_ref());
+        }
+        ResolvedExtent::centred(bounds, self.measure(proposal).size)
     }
 
     /// The widget's live stretch axis: a provider installed by a dynamic or

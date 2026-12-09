@@ -2,7 +2,7 @@
 //!
 //! A GPU view that draws its own interactive content — an embedded browser
 //! page, a terminal, an editor — reports
-//! [`wants_input_events`](waterui_graphics::gpu::GpuContentView::wants_input_events),
+//! [`wants_input_events`](waterui_graphics::backend::GpuContentLeaf::wants_input_events),
 //! and GTK's whole job is then to say what happened in that vocabulary: nothing
 //! here knows what a Chromium wheel notch is worth or how `WPEPlatform` packs a
 //! modifier word, and adding another such view adds no translation code at all.
@@ -12,6 +12,7 @@
 //! renderer that hit-tests surface layers.
 
 use std::cell::Cell;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::str::FromStr as _;
 
@@ -20,7 +21,8 @@ use gtk4::glib::Propagation;
 use gtk4::prelude::*;
 use kurbo::Point;
 use waterui_graphics::input::{
-    Code, Key, Modifiers, NamedKey, ScrollUnit, SurfaceInputEvent, SurfacePointerButton,
+    Code, GesturePhase, Key, Modifiers, NamedKey, ScrollPhase, ScrollUnit, SurfaceInputEvent,
+    SurfacePointerButton,
 };
 
 /// One input-taking surface, as the widget layer sees it.
@@ -78,25 +80,35 @@ fn install_click(widget: &gtk4::Widget, input: &Rc<dyn SurfaceInputSink>) {
     click.connect_pressed({
         let widget = widget.clone();
         let input = Rc::clone(input);
-        move |gesture, _, x, y| {
+        move |gesture, n_press, x, y| {
             widget.grab_focus();
             input.handle(&SurfaceInputEvent::Focus(true));
             send_modifiers(&input, gesture.current_event_state());
+            let click_count = u32::try_from(n_press)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .unwrap_or(NonZeroU32::MIN);
             input.handle(&SurfaceInputEvent::PointerButton {
                 pressed: true,
                 button: surface_pointer_button(gesture.current_button()),
                 position: Point::new(x, y),
+                click_count,
             });
         }
     });
     click.connect_released({
         let input = Rc::clone(input);
-        move |gesture, _, x, y| {
+        move |gesture, n_press, x, y| {
             send_modifiers(&input, gesture.current_event_state());
+            let click_count = u32::try_from(n_press)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .unwrap_or(NonZeroU32::MIN);
             input.handle(&SurfaceInputEvent::PointerButton {
                 pressed: false,
                 button: surface_pointer_button(gesture.current_button()),
                 position: Point::new(x, y),
+                click_count,
             });
         }
     });
@@ -123,7 +135,7 @@ fn install_scroll(
                 // GTK's scroll controller counts wheel notches, not pixels, on
                 // both axes; a kinetic glide is delivered in fractions of one.
                 unit: ScrollUnit::Line,
-                finished: false,
+                phase: ScrollPhase::Contact(GesturePhase::Moved),
             });
             Propagation::Stop
         }
@@ -138,7 +150,7 @@ fn install_scroll(
                 delta_x: 0.0,
                 delta_y: 0.0,
                 unit: ScrollUnit::Line,
-                finished: true,
+                phase: ScrollPhase::Contact(GesturePhase::Ended),
             });
         }
     });

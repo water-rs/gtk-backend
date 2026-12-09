@@ -1,6 +1,7 @@
 //! GTK widget implementations for `WaterUI` components.
 
 pub mod controls;
+pub mod extras;
 pub mod graphics;
 pub mod layout;
 pub mod nav;
@@ -18,5 +19,5 @@ pub use layout::{
 pub use nav::{menu, navigation, tabs};
 #[cfg(feature = "webview-system")]
 pub use platform::webview;
-pub use platform::{anchored_overlay, dynamic, system_icon};
+pub use platform::{anchored_overlay, dynamic};
 pub use typography::text;

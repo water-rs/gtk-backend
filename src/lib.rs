@@ -26,8 +26,6 @@ pub mod app;
 #[cfg(target_os = "linux")]
 mod browser_input;
 #[cfg(target_os = "linux")]
-pub mod component;
-#[cfg(target_os = "linux")]
 pub mod components;
 #[cfg(target_os = "linux")]
 pub mod layout;
@@ -44,7 +42,7 @@ mod theme;
 pub mod util;
 // The only web engine this backend bridges is the platform's own, `WebKitGTK`.
 // Every other engine is a crate the application links and installs, and it
-// reaches the screen as a `GpuContentView`/`ExternalFrameView` this backend
+// reaches the screen as a `GpuContentLeaf`/`ExternalFrameView` this backend
 // realizes like any other — see `components::graphics::gpu_surface`.
 #[cfg(all(target_os = "linux", feature = "webview-system"))]
 #[path = "webview_system.rs"]

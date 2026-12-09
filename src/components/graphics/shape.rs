@@ -1,65 +1,133 @@
 //! GTK `ResolvedShape` component implementation.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::Widget;
 use gtk4::glib;
 use gtk4::prelude::*;
-use waterui::shape::{PathCommand, ResolvedShape, ShapeKind};
-use waterui_core::{Environment, Native};
+use waterui_core::Environment;
+use waterui_graphics::backend::draw::Paint;
 use waterui_graphics::color::WorkingColor;
+use waterui_shape::{PathCommand, ResolvedShape, ResolvedStrokedShape, ShapeKind};
 
+use super::gradient::{fill_current_path_with_paint, stroke_current_path_with_paint};
 use super::gsk_path;
-use crate::component::GtkComponent;
 use crate::renderer::GtkRenderer;
 use crate::shape_geometry::{Corner, RoundedRect, ShapeGeometry, resolve};
 use crate::shape_path::bez_path;
-use crate::util::{resolved_color_to_srgba_f64, store_watcher_guard, subscribe_then_get};
+use crate::util::{store_watcher_guard, store_watcher_guards, subscribe_then_get};
 
-impl GtkComponent for Native<ResolvedShape> {
-    fn render(self, _env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        let resolved = self.into_inner();
+/// Renders a filled `ResolvedShape` as a Cairo `DrawingArea`.
+pub(crate) fn render_shape(
+    resolved: &ResolvedShape,
+    _env: &Environment,
+    _renderer: &mut GtkRenderer,
+) -> Widget {
+    let area = gtk4::DrawingArea::new();
+    area.set_hexpand(true);
+    area.set_vexpand(true);
 
-        let area = gtk4::DrawingArea::new();
-        area.set_hexpand(true);
-        area.set_vexpand(true);
-
-        // The resolved fill stays reactive to theme changes, so the draw function
-        // reads the latest color from a shared cell that the watcher repaints on.
-        let fill = Rc::new(Cell::new(WorkingColor::TRANSPARENT));
-        let (initial_fill, fill_guard) = subscribe_then_get(&resolved.fill, {
+    // The resolved fill stays reactive to theme changes, so the draw function
+    // reads the latest paint from a shared cell that the watcher repaints on.
+    let fill = Rc::new(RefCell::new(Paint::Solid(WorkingColor::TRANSPARENT)));
+    let (initial_fill, fill_guard) = subscribe_then_get(resolved.fill(), {
+        let area = area.clone();
+        let fill = Rc::clone(&fill);
+        move |ctx| {
+            let paint = ctx.into_value();
             let area = area.clone();
             let fill = Rc::clone(&fill);
-            move |ctx| {
-                let color = ctx.into_value();
-                let area = area.clone();
-                let fill = Rc::clone(&fill);
-                glib::idle_add_local_once(move || {
-                    fill.set(color);
-                    area.queue_draw();
-                });
-            }
-        });
-        fill.set(initial_fill);
-        store_watcher_guard(&area, Box::new(fill_guard));
+            glib::idle_add_local_once(move || {
+                *fill.borrow_mut() = paint;
+                area.queue_draw();
+            });
+        }
+    });
+    *fill.borrow_mut() = initial_fill;
+    store_watcher_guard(&area, Box::new(fill_guard));
 
-        let commands = resolved.commands;
-        let kind = resolved.kind;
-        area.set_draw_func(move |_area, cr, width, height| {
-            let width = f64::from(width);
-            let height = f64::from(height);
-            let (red, green, blue, alpha) = to_rgba(fill.get());
+    let commands = resolved.commands().to_vec();
+    let kind = resolved.kind();
+    area.set_draw_func(move |_area, cr, width, height| {
+        let width = f64::from(width);
+        let height = f64::from(height);
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
 
-            cr.new_path();
-            append_shape(cr, kind, &commands, width, height);
+        cr.new_path();
+        append_shape(cr, kind, &commands, width, height);
+        fill_current_path_with_paint(cr, &fill.borrow(), width, height);
+    });
 
-            cr.set_source_rgba(red, green, blue, alpha);
-            cr.fill().expect("failed to draw resolved shape");
-        });
+    area.upcast()
+}
 
-        area.upcast()
-    }
+/// Renders a stroked `ResolvedStrokedShape` as a Cairo `DrawingArea`.
+pub(crate) fn render_stroked_shape(
+    resolved: &ResolvedStrokedShape,
+    _env: &Environment,
+    _renderer: &mut GtkRenderer,
+) -> Widget {
+    let area = gtk4::DrawingArea::new();
+    area.set_hexpand(true);
+    area.set_vexpand(true);
+
+    let paint = Rc::new(RefCell::new(Paint::Solid(WorkingColor::TRANSPARENT)));
+    let (initial_paint, paint_guard) = subscribe_then_get(resolved.paint(), {
+        let area = area.clone();
+        let paint = Rc::clone(&paint);
+        move |ctx| {
+            let next = ctx.into_value();
+            let area = area.clone();
+            let paint = Rc::clone(&paint);
+            glib::idle_add_local_once(move || {
+                *paint.borrow_mut() = next;
+                area.queue_draw();
+            });
+        }
+    });
+    *paint.borrow_mut() = initial_paint;
+
+    let stroke_width = Rc::new(Cell::new(0.0_f32));
+    let (initial_width, width_guard) = subscribe_then_get(resolved.width(), {
+        let area = area.clone();
+        let stroke_width = Rc::clone(&stroke_width);
+        move |ctx| {
+            let next = ctx.into_value();
+            let area = area.clone();
+            let stroke_width = Rc::clone(&stroke_width);
+            glib::idle_add_local_once(move || {
+                stroke_width.set(next);
+                area.queue_draw();
+            });
+        }
+    });
+    stroke_width.set(initial_width);
+    store_watcher_guards(&area, vec![Box::new(paint_guard), Box::new(width_guard)]);
+
+    let commands = resolved.commands().to_vec();
+    let kind = resolved.kind();
+    area.set_draw_func(move |_area, cr, width, height| {
+        let width = f64::from(width);
+        let height = f64::from(height);
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+
+        cr.new_path();
+        append_shape(cr, kind, &commands, width, height);
+        stroke_current_path_with_paint(
+            cr,
+            &paint.borrow(),
+            f64::from(stroke_width.get()),
+            width,
+            height,
+        );
+    });
+
+    area.upcast()
 }
 
 /// Appends the shape's outline, resolved against the size it is drawn at.
@@ -162,8 +230,4 @@ fn append_corner_arc(
     cr.scale(corner.horizontal, corner.vertical);
     cr.arc(0.0, 0.0, 1.0, start, end);
     cr.restore().expect("failed to restore the cairo state");
-}
-
-fn to_rgba(color: WorkingColor) -> (f64, f64, f64, f64) {
-    resolved_color_to_srgba_f64(color)
 }

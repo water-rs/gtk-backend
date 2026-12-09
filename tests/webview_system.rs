@@ -66,18 +66,17 @@ mod imp {
     /// in a process watchdog — a teardown abort is observed as a failure,
     /// never masked as a pass.
     fn same_document_history_change_reports_navigation_state() {
-        let controller =
-            waterui_webview::WebViewController::new(waterui_gtk::webview::GtkWebViewController);
-        let webview = controller.open_with(waterui_webview::WebViewConfig {
-            asset_server: Some(Arc::new(
-                |_request: &waterui_webview::assets::AssetRequest| {
-                    waterui_webview::assets::AssetResponse::ok(
-                        "text/html",
-                        b"<title>history</title>".to_vec(),
-                    )
-                },
-            )),
-        });
+        let controller = waterui_gtk::webview::GtkWebViewController;
+        let mut config = waterui_webview::WebViewConfig::default();
+        config.set_asset_server(Some(Arc::new(
+            |_request: &waterui_webview::assets::AssetRequest| {
+                waterui_webview::assets::AssetResponse::ok(
+                    "text/html",
+                    b"<title>history</title>".to_vec(),
+                )
+            },
+        )));
+        let webview = waterui_webview::open_webview_with(&controller, config);
         let handle = webview.handle().clone();
         let (events_tx, events_rx) = async_channel::unbounded();
         let _guard = handle.watch(move |event| {
@@ -129,8 +128,7 @@ mod imp {
     }
 
     fn asset_origin_serves_the_shared_bundled_site() {
-        let controller =
-            waterui_webview::WebViewController::new(waterui_gtk::webview::GtkWebViewController);
+        let controller = waterui_gtk::webview::GtkWebViewController;
         glib::MainContext::default()
             .block_on(glib::future_with_timeout(
                 Duration::from_secs(30),

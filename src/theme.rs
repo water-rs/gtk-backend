@@ -255,12 +255,12 @@ impl TypeScale {
 /// setting that expresses no size or weight leaves the slot's framework
 /// default untouched.
 fn slot_font<T: FontSlot>(settings: &Settings) -> ResolvedFont {
-    let mut font = T::DEFAULT;
+    let default = T::DEFAULT;
     let Some(name) = settings.gtk_font_name() else {
-        return font;
+        return default;
     };
     let description = gtk4::pango::FontDescription::from_string(name.as_str());
-    if description.size() > 0 {
+    let size = if description.size() > 0 {
         let declared = f64::from(description.size()) / f64::from(gtk4::pango::SCALE);
         // Non-absolute description sizes are already in points; absolute ones
         // arrive in device pixels, where 96 px make 72 pt.
@@ -271,11 +271,24 @@ fn slot_font<T: FontSlot>(settings: &Settings) -> ResolvedFont {
         };
         #[allow(clippy::cast_possible_truncation)]
         {
-            font.size = (body * f64::from(T::DEFAULT.size)
-                / f64::from(<Body as FontSlot>::DEFAULT.size)) as f32;
+            (body * f64::from(default.size()) / f64::from(<Body as FontSlot>::DEFAULT.size()))
+                as f32
         }
+    } else {
+        default.size()
+    };
+    let weight = font_weight(description.weight());
+    let mut font = default.family().map_or_else(
+        || ResolvedFont::new(size, weight),
+        |family| ResolvedFont::with_family(size, weight, family.clone()),
+    );
+    font = font.with_design(default.design());
+    if let Some(bold_weight) = default.bold_weight() {
+        font = font.with_bold_weight(bold_weight);
     }
-    font.weight = font_weight(description.weight());
+    if let Some(line_height) = default.line_height() {
+        font = font.with_typography_metrics(line_height, default.letter_spacing());
+    }
     font
 }
 

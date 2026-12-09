@@ -11,132 +11,168 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::rc::Rc;
 use waterui::theme::{color::Foreground, installed_color_signal};
+use waterui_core::Environment;
 use waterui_core::layout::HorizontalAlignment;
-use waterui_core::{Environment, Native};
 use waterui_graphics::color::WorkingColor;
 use waterui_text::TextConfig;
 use waterui_text::font::{FontDesign, FontWeight, ResolvedFont};
 use waterui_text::styled::{Style, StyledStr};
 
-use crate::component::GtkComponent;
 use crate::renderer::GtkRenderer;
 use crate::util::{
     channel_to_u8, resolved_color_to_hex, resolved_color_to_rgba8, store_watcher_guards,
 };
 
-impl GtkComponent for Native<TextConfig> {
-    /// Renders a `WaterUI` Text component as a GTK4 Label.
-    fn render(self, env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        let config = self.into_inner();
-        let content = config.content;
-        let paragraph_alignment = config.paragraph_alignment;
+fn apply_line_limit(label: &Label, limit: Option<std::num::NonZeroUsize>) {
+    if let Some(limit) = limit {
+        label.set_lines(i32::try_from(limit.get()).unwrap_or(i32::MAX));
+        label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+    } else {
+        label.set_lines(-1);
+        label.set_ellipsize(gtk4::pango::EllipsizeMode::None);
+    }
+}
 
-        let label = Label::new(None);
+/// Renders a `WaterUI` Text component as a GTK4 Label.
+#[allow(
+    clippy::too_many_lines,
+    reason = "cohesive label construction with reactive typography, font, and alignment watchers"
+)]
+pub(crate) fn render_text(
+    config: &TextConfig,
+    env: &Environment,
+    _renderer: &mut GtkRenderer,
+) -> Widget {
+    let content = config.content();
+    let paragraph_alignment = config.paragraph_alignment().clone();
+    let line_limit = config.line_limit().clone();
+    let selectable = config.selectable().clone();
 
-        // Arm the per-chunk font watchers before the first markup build so a
-        // font change racing it still schedules a rebuild.
-        let initial_content = content.snapshot();
-        let font_watchers = Rc::new(FontWatcherCell(RefCell::new(watch_resolved_fonts(
-            &label,
-            &initial_content,
-            &content,
-            &paragraph_alignment,
-            env,
-        ))));
-        apply_styled_content(&label, initial_content, paragraph_alignment.snapshot(), env);
+    let label = Label::new(None);
 
-        // Match native behavior: read-only text should not be selection-active by default.
-        label.set_selectable(false);
-        // TextConfig is used for content text which may need wrapping
-        label.set_wrap(true);
-        label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-        if let Some(limit) = config.line_limit {
-            // TextConfig::line_limit: cap the laid-out lines and truncate the
-            // last visible one with an ellipsis, the platform label baseline.
-            label.set_lines(i32::try_from(limit.get()).unwrap_or(i32::MAX));
-            label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        }
+    // Arm the per-chunk font watchers before the first markup build so a
+    // font change racing it still schedules a rebuild.
+    let initial_content = content.snapshot();
+    let font_watchers = Rc::new(FontWatcherCell(RefCell::new(watch_resolved_fonts(
+        &label,
+        &initial_content,
+        &content,
+        &paragraph_alignment,
+        env,
+    ))));
+    apply_styled_content(&label, initial_content, paragraph_alignment.snapshot(), env);
 
-        // Set up reactive updates. The watcher guards are stored in the
-        // label's own qdata, so the callbacks must hold the label weakly: a
-        // strong capture would close a reference cycle and keep every text
-        // widget alive until its signals last rather than until it is
-        // released. An `upgrade` that fails means the label is gone and the
-        // update is dropped with it.
-        let mut guards = Vec::new();
-        guards.push(watch_content(
-            &label,
-            &content,
-            &paragraph_alignment,
-            font_watchers.clone(),
-            env,
-        ));
-        guards.push(Box::new(font_watchers));
+    label.set_selectable(selectable.snapshot());
+    // TextConfig is used for content text which may need wrapping
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    apply_line_limit(&label, line_limit.snapshot());
 
-        {
-            let weak_label = label.downgrade();
-            guards.push(paragraph_alignment.watch(move |ctx| {
-                let Some(label) = weak_label.upgrade() else {
-                    return;
-                };
-                let alignment = ctx.into_value();
-                glib::idle_add_local_once(move || {
-                    apply_paragraph_alignment(&label, alignment);
-                });
-            }));
-        }
+    // Set up reactive updates. The watcher guards are stored in the
+    // label's own qdata, so the callbacks must hold the label weakly: a
+    // strong capture would close a reference cycle and keep every text
+    // widget alive until its signals last rather than until it is
+    // released. An `upgrade` that fails means the label is gone and the
+    // update is dropped with it.
+    let mut guards = Vec::new();
+    guards.push(watch_content(
+        &label,
+        &content,
+        &paragraph_alignment,
+        font_watchers.clone(),
+        env,
+    ));
+    guards.push(Box::new(font_watchers));
 
-        // Repaint when the environment `Foreground` token changes: the theme
-        // mutates the slot's signal on scheme switches and `.foreground()`
-        // overrides install into the same slot.
-        if let Some(foreground) = installed_color_signal::<Foreground>(env) {
-            let weak_label = label.downgrade();
+    {
+        let weak_label = label.downgrade();
+        guards.push(paragraph_alignment.watch(move |ctx| {
+            let Some(label) = weak_label.upgrade() else {
+                return;
+            };
+            let alignment = ctx.into_value();
+            glib::idle_add_local_once(move || {
+                apply_paragraph_alignment(&label, alignment);
+            });
+        }));
+    }
+
+    {
+        let weak_label = label.downgrade();
+        guards.push(line_limit.watch(move |ctx| {
+            let Some(label) = weak_label.upgrade() else {
+                return;
+            };
+            let limit = ctx.into_value();
+            glib::idle_add_local_once(move || {
+                apply_line_limit(&label, limit);
+            });
+        }));
+    }
+
+    {
+        let weak_label = label.downgrade();
+        guards.push(selectable.watch(move |ctx| {
+            let Some(label) = weak_label.upgrade() else {
+                return;
+            };
+            let is_selectable = ctx.into_value();
+            glib::idle_add_local_once(move || {
+                label.set_selectable(is_selectable);
+            });
+        }));
+    }
+
+    // Repaint when the environment `Foreground` token changes: the theme
+    // mutates the slot's signal on scheme switches and `.foreground()`
+    // overrides install into the same slot.
+    if let Some(foreground) = installed_color_signal::<Foreground>(env) {
+        let weak_label = label.downgrade();
+        let env = env.clone();
+        let content = content.clone();
+        let paragraph_alignment = paragraph_alignment.clone();
+        guards.push(foreground.watch(move |_ctx| {
+            let Some(label) = weak_label.upgrade() else {
+                return;
+            };
             let env = env.clone();
             let content = content.clone();
             let paragraph_alignment = paragraph_alignment.clone();
-            guards.push(foreground.watch(move |_ctx| {
-                let Some(label) = weak_label.upgrade() else {
-                    return;
-                };
-                let env = env.clone();
-                let content = content.clone();
-                let paragraph_alignment = paragraph_alignment.clone();
-                glib::idle_add_local_once(move || {
-                    apply_styled_content(
-                        &label,
-                        content.snapshot(),
-                        paragraph_alignment.snapshot(),
-                        &env,
-                    );
-                });
-            }));
-        }
-        store_watcher_guards(&label, guards);
-
-        // GTK draws insensitive widgets with the theme's disabled color, which
-        // an emitted `foreground` attribute would mask. The `sensitive`
-        // property only reports the widget's own flag; inherited insensitivity
-        // arrives through the `INSENSITIVE` state flag, so rebuild the markup
-        // on that flag's transitions (hover/focus flips leave it unchanged)
-        // and let the theme dimming apply while the label is insensitive.
-        {
-            let env = env.clone();
-            label.connect_state_flags_changed(move |label, previous| {
-                let insensitive = label.state_flags().contains(gtk4::StateFlags::INSENSITIVE);
-                if insensitive == previous.contains(gtk4::StateFlags::INSENSITIVE) {
-                    return;
-                }
+            glib::idle_add_local_once(move || {
                 apply_styled_content(
-                    label,
+                    &label,
                     content.snapshot(),
                     paragraph_alignment.snapshot(),
                     &env,
                 );
             });
-        }
-
-        label.upcast()
+        }));
     }
+    store_watcher_guards(&label, guards);
+
+    // GTK draws insensitive widgets with the theme's disabled color, which
+    // an emitted `foreground` attribute would mask. The `sensitive`
+    // property only reports the widget's own flag; inherited insensitivity
+    // arrives through the `INSENSITIVE` state flag, so rebuild the markup
+    // on that flag's transitions (hover/focus flips leave it unchanged)
+    // and let the theme dimming apply while the label is insensitive.
+    {
+        let env = env.clone();
+        label.connect_state_flags_changed(move |label, previous| {
+            let insensitive = label.state_flags().contains(gtk4::StateFlags::INSENSITIVE);
+            if insensitive == previous.contains(gtk4::StateFlags::INSENSITIVE) {
+                return;
+            }
+            apply_styled_content(
+                label,
+                content.snapshot(),
+                paragraph_alignment.snapshot(),
+                &env,
+            );
+        });
+    }
+
+    label.upcast()
 }
 
 /// The live set of guards watching the displayed chunks' resolved fonts. It is
@@ -206,7 +242,7 @@ fn watch_resolved_fonts(
     styled
         .chunks()
         .iter()
-        .map(|(_, style)| style.font.resolve(env))
+        .map(|(_, style)| style.get_font().resolve(env))
         .filter(|signal| {
             signal
                 .identity()
@@ -291,39 +327,39 @@ fn styled_to_markup(content: StyledStr, env: &Environment, sensitive: bool) -> S
 
 fn style_to_markup_attrs(style: &Style, env: &Environment, sensitive: bool) -> String {
     let mut attrs = String::new();
-    let resolved_font: ResolvedFont = style.font.resolve(env).snapshot();
-    let font_size = resolved_font.size.max(1.0);
+    let resolved_font: ResolvedFont = style.get_font().resolve(env).snapshot();
+    let font_size = resolved_font.size().max(1.0);
     let _ = write!(attrs, " size=\"{font_size:.2}pt\"");
     let _ = write!(
         attrs,
         " weight=\"{}\"",
-        font_weight_to_pango_value(resolved_font.weight)
+        font_weight_to_pango_value(resolved_font.weight())
     );
 
     // A named family verbatim; otherwise the design, as the fontconfig generic
     // Pango resolves to the platform's own face. The proportional default is
     // what Pango uses when no family is given at all.
-    if let Some(family) = resolved_font.family
+    if let Some(family) = resolved_font.family()
         && !family.is_empty()
     {
         let family = escape_markup_attr(family.as_str());
         let _ = write!(attrs, " font_family=\"{family}\"");
     } else {
-        match resolved_font.design {
+        match resolved_font.design() {
             FontDesign::Default => {}
             FontDesign::Monospaced => attrs.push_str(" font_family=\"monospace\""),
         }
     }
 
-    if style.italic {
+    if style.get_italic() {
         attrs.push_str(" style=\"italic\"");
     }
 
-    if style.underline {
+    if style.get_underline() {
         attrs.push_str(" underline=\"single\"");
     }
 
-    if style.strikethrough {
+    if style.get_strikethrough() {
         attrs.push_str(" strikethrough=\"true\"");
     }
 
@@ -336,8 +372,7 @@ fn style_to_markup_attrs(style: &Style, env: &Environment, sensitive: bool) -> S
     // color at all. When no slot is installed the label keeps GTK's own
     // default color.
     let foreground = style
-        .foreground
-        .as_ref()
+        .get_foreground()
         .map(|foreground| foreground.resolve(env).snapshot())
         .or_else(|| {
             if sensitive {
@@ -350,7 +385,7 @@ fn style_to_markup_attrs(style: &Style, env: &Environment, sensitive: bool) -> S
         emit_color_attrs(&mut attrs, "foreground", foreground);
     }
 
-    if let Some(background) = &style.background {
+    if let Some(background) = style.get_background() {
         emit_color_attrs(&mut attrs, "background", background.resolve(env).snapshot());
     }
 
@@ -450,13 +485,14 @@ mod tests {
 
     fn render_label(env: &Environment, content: &str) -> Label {
         let mut renderer = GtkRenderer::new();
-        let widget = Native::new(TextConfig::new(Computed::constant(StyledStr::from(
-            String::from(content),
-        ))))
-        .render(env, &mut renderer);
+        let widget = render_text(
+            &TextConfig::new(Computed::constant(StyledStr::from(String::from(content)))),
+            env,
+            &mut renderer,
+        );
         widget
             .downcast::<Label>()
-            .expect("Native<TextConfig> renders a Label")
+            .expect("TextConfig renders a Label")
     }
 
     /// Parses the generated markup with the real Pango parser and returns the

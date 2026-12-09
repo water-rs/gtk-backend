@@ -1,4 +1,4 @@
-//! GPU leaf views for GTK (Linux-only): `GpuContentView`, `SceneView` and
+//! GPU leaf views for GTK (Linux-only): `GpuContentLeaf`, `CanvasView` and
 //! `ExternalFrameView` on Cherenkov's render-target contract.
 //!
 //! Cherenkov's [`Engine`] owns a dedicated render thread that holds every
@@ -15,7 +15,7 @@
 //!
 //! One engine per widget keeps device-loss rebuild local to the widget
 //! whose device died; the leaf contract ([`HostedLeaf`]) is shared by the
-//! three view kinds, so `GpuContentView`'s producer binding, `SceneView`'s
+//! three view kinds, so `GpuContentLeaf`'s producer binding, `CanvasView`'s
 //! recorded content and `ExternalFrameView`'s submitted frames all ride the
 //! same surface lifecycle.
 
@@ -29,27 +29,29 @@ use glib::subclass::prelude::*;
 use glib::thread_guard::ThreadGuard;
 use gtk4::prelude::*;
 use gtk4::{Widget, graphene};
-use waterui_core::layout::{ProposalSize, StretchAxis, ViewDimensions};
-use waterui_core::{Environment, Native, NativeView};
-use waterui_graphics::cherenkov::{
+use waterui_core::layout::{ProposalSize, Size, StretchAxis, ViewDimensions};
+use waterui_core::{NativeView, Signal};
+use waterui_graphics::backend::cherenkov::{
     Display, Draw, Engine, Fixed, FrameSink, FrameTime, GpuProducer, Next, RenderError, Surface,
     Visibility, kurbo,
 };
-use waterui_graphics::cherenkov_gpu::interop::dmabuf::{DmabufFormat, DmabufFrame, DmabufTarget};
-use waterui_graphics::cherenkov_gpu::interop::{GpuContentBox, SharedDevice};
-use waterui_graphics::cherenkov_gpu::{Gpu, GpuConfig};
-use waterui_graphics::gpu::external::FrameReceiver;
-use waterui_graphics::gpu::{DeviceLoss, ExternalFrameView, GpuContentView, RedrawHandle};
-use waterui_graphics::input::SurfaceInputEvent;
-use waterui_graphics::{
-    HeldResources, SceneResources, SceneView, resolve_scene_proposal, scene_stretch_axis,
+use waterui_graphics::backend::cherenkov_gpu::interop::dmabuf::{
+    DmabufFormat, DmabufFrame, DmabufTarget,
 };
+use waterui_graphics::backend::cherenkov_gpu::interop::{GpuContentBox, SharedDevice};
+use waterui_graphics::backend::cherenkov_gpu::{Gpu, GpuConfig};
+use waterui_graphics::backend::{
+    CanvasSession, CanvasView, GpuContentLeaf, NextFrame, RedrawHandle, SceneFrame, SceneResources,
+    SceneUpdate, canvas_stretch_axis, resolve_canvas_proposal,
+};
+use waterui_graphics::gpu::external::{FrameReceiver, PresentedSize};
+use waterui_graphics::gpu::{DeviceLoss, ExternalFrameView};
+use waterui_graphics::input::SurfaceInputEvent;
+use waterui_graphics::offscreen::OffscreenSize;
 
 use crate::browser_input::{SurfaceInputSink, install as install_surface_input};
-use crate::component::GtkComponent;
 use crate::components::graphics::dmabuf as dmabuf_present;
 use crate::layout::proposal::{install_axis_provider, install_measure_provider};
-use crate::renderer::GtkRenderer;
 
 #[cfg(not(target_os = "linux"))]
 compile_error!(
@@ -84,28 +86,18 @@ impl PixelSize {
     }
 }
 
-/// A `SceneView` plus its invalidation flag, which content-owned frame
-/// sources set through the installed `SceneInvalidator`.
-#[derive(Debug)]
-struct SceneLeaf {
-    view: SceneView,
-    /// Starts dirty: the first `prepare` records regardless of geometry
-    /// history.
-    dirty: Rc<Cell<bool>>,
-}
-
 /// The semantic half of a mounted GPU surface: what is drawn, measured and
 /// fed input. Each variant also owns its engine binding — a producer
 /// install, a recording, or a frame subscription — which belongs to one
 /// engine generation and is dropped with it.
 enum HostedLeaf {
     Content {
-        view: GpuContentView,
+        view: GpuContentLeaf,
         bound: Option<ContentBinding>,
     },
-    Scene {
-        leaf: SceneLeaf,
-        bound: Option<SceneBinding>,
+    Canvas {
+        view: CanvasView,
+        bound: Option<CanvasBinding>,
     },
     External {
         view: ExternalFrameView,
@@ -116,31 +108,25 @@ enum HostedLeaf {
 impl std::fmt::Debug for HostedLeaf {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let name = match self {
-            Self::Content { .. } => "GpuContentView",
-            Self::Scene { .. } => "SceneView",
+            Self::Content { .. } => "GpuContentLeaf",
+            Self::Canvas { .. } => "CanvasView",
             Self::External { .. } => "ExternalFrameView",
         };
         f.write_str(name)
     }
 }
 
-/// A `GpuContentView` bound to the surface's root layer at one pixel size.
+/// A `GpuContentLeaf` bound to the surface's root layer at one pixel size.
 struct ContentBinding {
     producer: GpuProducer<Gpu>,
     size: PixelSize,
 }
 
-/// The engine-generation resources behind a `SceneView`'s installed
-/// recording: the registration table it names, and the handles keeping the
-/// previous recording's registrations alive until replaced.
-struct SceneBinding {
+/// The engine-generation resources behind a `CanvasView`'s installed
+/// recording: its resource registration table and retained canvas session.
+struct CanvasBinding {
     resources: SceneResources,
-    held: HeldResources,
-    /// The `(width, height, scale)` the installed recording was made for —
-    /// logical points and the display scale its root transform carries. A
-    /// resize at the same logical size but a different scale rewrites the
-    /// recording's transform, so scale is part of the key.
-    recorded_geometry: Option<(f32, f32, f64)>,
+    session: CanvasSession,
 }
 
 /// An `ExternalFrameView`'s running stream and its binding on the surface.
@@ -156,9 +142,9 @@ impl HostedLeaf {
         match self {
             Self::Content { view, .. } => view.measure(proposal),
             Self::External { view, .. } => view.measure(proposal),
-            Self::Scene { leaf, .. } => {
-                let resolved = resolve_scene_proposal(leaf.view.intrinsic_size(), proposal);
-                ViewDimensions::new(waterui_core::layout::Size::new(
+            Self::Canvas { view, .. } => {
+                let resolved = resolve_canvas_proposal(view.intrinsic_size().snapshot(), proposal);
+                ViewDimensions::new(Size::new(
                     resolved.width.unwrap_or(0.0),
                     resolved.height.unwrap_or(0.0),
                 ))
@@ -170,23 +156,29 @@ impl HostedLeaf {
         match self {
             Self::Content { view, .. } => NativeView::stretch_axis(view),
             Self::External { view, .. } => NativeView::stretch_axis(view),
-            Self::Scene { leaf, .. } => scene_stretch_axis(leaf.view.intrinsic_size()),
+            Self::Canvas { view, .. } => canvas_stretch_axis(view.intrinsic_size().snapshot()),
         }
     }
 
     fn accessibility_label(&self) -> Option<String> {
         match self {
-            Self::Content { view, .. } => view.accessibility_label().map(str::to_owned),
-            Self::External { view, .. } => view.accessibility_label().map(str::to_owned),
-            Self::Scene { leaf, .. } => leaf.view.accessibility_label(),
+            Self::Content { view, .. } => view.accessibility_label(),
+            Self::External { view, .. } => view.accessibility_label(),
+            Self::Canvas { view, .. } => view
+                .label()
+                .snapshot()
+                .map(|label| label.as_str().to_owned()),
         }
     }
 
     fn accessibility_value(&self) -> Option<String> {
         match self {
-            Self::Content { view, .. } => view.accessibility_value().map(str::to_owned),
-            Self::External { view, .. } => view.accessibility_value().map(str::to_owned),
-            Self::Scene { leaf, .. } => leaf.view.accessibility_value(),
+            Self::Content { view, .. } => view.accessibility_value(),
+            Self::External { view, .. } => view.accessibility_value(),
+            Self::Canvas { view, .. } => view
+                .value()
+                .snapshot()
+                .map(|value| value.as_str().to_owned()),
         }
     }
 
@@ -194,47 +186,43 @@ impl HostedLeaf {
         match self {
             Self::Content { view, .. } => view.resolved_hdr_preference(),
             Self::External { view, .. } => view.resolved_hdr_preference(),
-            Self::Scene { .. } => None,
+            Self::Canvas { .. } => None,
         }
     }
 
-    fn wants_input_events(&mut self) -> bool {
+    const fn wants_input_events(&self) -> bool {
         match self {
             Self::Content { view, .. } => view.wants_input_events(),
-            Self::Scene { leaf, .. } => leaf.view.content_mut().wants_input_events(),
-            // `ExternalFrameView` carries no input contract.
-            Self::External { .. } => false,
+            Self::Canvas { view, .. } => view.wants_input_events(),
+            Self::External { view, .. } => view.wants_input_events(),
         }
     }
 
-    fn input(&mut self, event: &SurfaceInputEvent) {
+    fn input(&self, event: &SurfaceInputEvent) {
         match self {
             Self::Content { view, .. } => view.input(event),
-            Self::Scene { leaf, .. } => leaf.view.content_mut().input(event),
-            Self::External { .. } => {}
+            Self::Canvas { view, .. } => view.input(event),
+            Self::External { view, .. } => view.input(event),
         }
     }
 
-    /// Installs the scene's invalidation callback — the wake that marks the
-    /// recording dirty and asks the host for a frame. The other leaves take
-    /// their wake through the producer/stream handles themselves.
-    fn mount(&mut self, wake: &Arc<dyn Fn() + Send + Sync>) {
-        if let Self::Scene { leaf, .. } = self {
-            let dirty = Rc::clone(&leaf.dirty);
+    /// Installs the canvas's invalidation callback — the wake that asks the
+    /// host for a frame when a reactive operand or clock changes. The other
+    /// leaves take their wake through the producer/stream handles themselves.
+    fn mount(&self, wake: &Arc<dyn Fn() + Send + Sync>) {
+        if let Self::Canvas { view, .. } = self {
             let wake = Arc::clone(wake);
-            leaf.view
-                .content_mut()
-                .set_invalidator(Some(Rc::new(move || {
-                    dirty.set(true);
-                    wake();
-                })));
+            view.set_invalidator(Some(RedrawHandle::new(move || wake())));
         }
     }
 
-    /// The per-frame UI hook a `GpuContentView` declares; others no-op.
-    fn before_frame(&mut self) {
-        if let Self::Content { view, .. } = self {
-            view.frame();
+    /// The per-frame UI hook a `GpuContentLeaf` or `ExternalFrameView` declares;
+    /// canvas no-ops.
+    fn before_frame(&self) {
+        match self {
+            Self::Content { view, .. } => view.frame(),
+            Self::External { view, .. } => view.frame(),
+            Self::Canvas { .. } => {}
         }
     }
 
@@ -243,20 +231,21 @@ impl HostedLeaf {
     fn unbind(&mut self) {
         match self {
             Self::Content { bound, .. } => *bound = None,
-            Self::Scene { bound, .. } => *bound = None,
+            Self::Canvas { bound, .. } => *bound = None,
             Self::External { bound, .. } => *bound = None,
         }
     }
 
     /// Ensures the leaf's binding exists on `surface` and feeds it for the
-    /// frame: producer installs at the current pixel size, a dirty scene
-    /// records and installs, an external stream submits its newest frame.
+    /// frame: producer installs at the current pixel size, a canvas prepares
+    /// or records and installs, an external stream submits its newest frame.
     ///
     /// Called inside `snapshot`, on the UI thread, before `engine.render`.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
-        reason = "physical pixels and the backing scale become f32 layout points"
+        clippy::too_many_lines,
+        reason = "physical pixels and the backing scale become f32 layout points; all three GPU leaf variants share one preparation pass"
     )]
     fn prepare(
         &mut self,
@@ -283,71 +272,81 @@ impl HostedLeaf {
                     *bound = Some(ContentBinding { producer, size });
                 }
             }
-            Self::Scene { leaf, bound } => {
-                let binding = bound.get_or_insert_with(|| {
-                    // A fresh engine generation: content carrying
-                    // registrations or recordings from the old engine must
-                    // rebuild before the first record against this one.
-                    leaf.view.content_mut().rebuild_for_engine();
-                    SceneBinding {
-                        resources: SceneResources::new(Rc::clone(engine)),
-                        held: HeldResources::empty(),
-                        recorded_geometry: None,
-                    }
+            Self::Canvas { view, bound } => {
+                let binding = bound.get_or_insert_with(|| CanvasBinding {
+                    resources: SceneResources::with_shaders(Rc::clone(engine), Rc::clone(engine)),
+                    session: CanvasSession::new(),
                 });
                 let points = (
                     (f64::from(size.width) / scale) as f32,
                     (f64::from(size.height) / scale) as f32,
                 );
-                let geometry = (points.0, points.1, scale);
-                if !leaf.dirty.replace(false) && binding.recorded_geometry == Some(geometry) {
-                    return;
-                }
-                let mut resources = binding.resources.recording();
-                let mut again = false;
-                let recording = surface.record(|recorder| {
-                    // `build_scene` produces logical-point geometry while the
-                    // surface renders physical pixels, so the recording wraps
-                    // it in the display-scale transform — the conversion
-                    // `Display::scale` deliberately never applies itself.
-                    recorder.transform(kurbo::Affine::scale(scale), |recorder| {
-                        again = leaf.view.content_mut().build_scene(
-                            recorder,
-                            &mut resources,
-                            points.0,
-                            points.1,
-                        );
-                    });
-                });
-                let held = resources.finish();
-                surface.update(|tx| {
-                    tx[surface.root()].layout_size(Fixed(kurbo::Size::new(
-                        f64::from(points.0),
-                        f64::from(points.1),
-                    )));
-                    tx[surface.root()].content(recording);
-                });
-                // The previous recording's registrations stay alive until
-                // its replacement is installed.
-                binding.held = held;
-                binding.recorded_geometry = Some(geometry);
-                if again {
-                    leaf.dirty.set(true);
-                    wake();
+                view.set_size(Size::new(points.0, points.1));
+                let now = FrameTime::now().instant();
+                let frame = SceneFrame::new(points.0, points.1, scale as f32, now);
+                let next_frame = match view.prepare(&mut binding.session, &binding.resources, frame)
+                {
+                    SceneUpdate::Retained { next } => next,
+                    SceneUpdate::Record => {
+                        let mut next = NextFrame::Idle;
+                        let recording = surface.record(|recorder| {
+                            // `CanvasView` records logical-point geometry while
+                            // the surface renders physical pixels, so the
+                            // recording wraps it in the display-scale transform
+                            // — the conversion `Display::scale` deliberately
+                            // never applies itself.
+                            recorder.transform(kurbo::Affine::scale(scale), |recorder| {
+                                next = view.record(
+                                    &mut binding.session,
+                                    recorder,
+                                    &binding.resources,
+                                    frame,
+                                );
+                            });
+                        });
+                        surface.update(|tx| {
+                            tx[surface.root()].layout_size(Fixed(kurbo::Size::new(
+                                f64::from(points.0),
+                                f64::from(points.1),
+                            )));
+                            tx[surface.root()].content(recording);
+                        });
+                        next
+                    }
+                };
+                match next_frame {
+                    NextFrame::Idle => {}
+                    NextFrame::Finite | NextFrame::Perpetual => wake(),
+                    NextFrame::At(deadline) => {
+                        let now = FrameTime::now().instant();
+                        if deadline <= now {
+                            wake();
+                        } else {
+                            let wake = Arc::clone(wake);
+                            glib::timeout_add_once(
+                                deadline.saturating_duration_since(now),
+                                move || {
+                                    wake();
+                                },
+                            );
+                        }
+                    }
                 }
             }
             Self::External { view, bound } => {
                 let binding = bound.get_or_insert_with(|| {
                     let stream = view.stream();
                     let receiver = stream.start(
-                        &device.device,
-                        &device.queue,
+                        device,
                         RedrawHandle::new({
                             let wake = wake.clone();
                             move || wake()
                         }),
                     );
                     let (producer, sink) = engine.frame_producer();
+                    surface.update(|tx| {
+                        tx[surface.root()].content(producer.at(size.tuple()));
+                    });
                     ExternalBinding {
                         producer,
                         sink,
@@ -355,6 +354,11 @@ impl HostedLeaf {
                         size,
                     }
                 });
+                if let Some(pixels) = OffscreenSize::try_from_pixels(size.width, size.height) {
+                    binding
+                        .receiver
+                        .report_presented(PresentedSize { pixels, scale });
+                }
                 if binding.size != size {
                     surface.update(|tx| {
                         tx[surface.root()].content(binding.producer.at(size.tuple()));
@@ -846,7 +850,7 @@ impl imp::GpuSurfaceHost {
 }
 
 /// Builds the `GpuSurfaceHost` presenting `leaf`.
-fn render_gpu_surface(mut leaf: HostedLeaf) -> gtk4::Widget {
+fn render_gpu_surface(leaf: HostedLeaf) -> gtk4::Widget {
     let creation_measure = leaf.measure(ProposalSize::UNSPECIFIED).size;
     let wants_input_events = leaf.wants_input_events();
     let hdr = leaf.resolved_hdr_preference();
@@ -875,7 +879,7 @@ fn render_gpu_surface(mut leaf: HostedLeaf) -> gtk4::Widget {
         .expect("GpuSurfaceHost state installed once");
     {
         let wake = Arc::clone(&state.borrow().wake);
-        state.borrow_mut().leaf.mount(&wake);
+        state.borrow().leaf.mount(&wake);
     }
     install_surface_providers(&host, &state);
     install_accessibility(&host, &state.borrow().leaf);
@@ -905,32 +909,14 @@ fn render_gpu_surface(mut leaf: HostedLeaf) -> gtk4::Widget {
     host.upcast()
 }
 
-impl GtkComponent for Native<GpuContentView> {
-    fn render(self, _env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        render_gpu_surface(HostedLeaf::Content {
-            view: self.into_inner(),
-            bound: None,
-        })
-    }
+pub(crate) fn render_gpu(view: GpuContentLeaf) -> Widget {
+    render_gpu_surface(HostedLeaf::Content { view, bound: None })
 }
 
-impl GtkComponent for Native<SceneView> {
-    fn render(self, _env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        render_gpu_surface(HostedLeaf::Scene {
-            leaf: SceneLeaf {
-                view: self.into_inner(),
-                dirty: Rc::new(Cell::new(true)),
-            },
-            bound: None,
-        })
-    }
+pub(crate) fn render_canvas(view: CanvasView) -> Widget {
+    render_gpu_surface(HostedLeaf::Canvas { view, bound: None })
 }
 
-impl GtkComponent for Native<ExternalFrameView> {
-    fn render(self, _env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        render_gpu_surface(HostedLeaf::External {
-            view: self.into_inner(),
-            bound: None,
-        })
-    }
+pub(crate) fn render_external_frame(view: ExternalFrameView) -> Widget {
+    render_gpu_surface(HostedLeaf::External { view, bound: None })
 }

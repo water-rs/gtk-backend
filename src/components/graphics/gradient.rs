@@ -1,104 +1,220 @@
 //! GTK `Gradient` component implementation.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gtk4::Widget;
 use gtk4::prelude::*;
-use waterui_core::{Environment, Native};
+use waterui_core::Environment;
 use waterui_graphics::Gradient;
-use waterui_graphics::cherenkov::{ColorStop, Paint, SweepGradient};
+use waterui_graphics::backend::draw::{ColorStop, Paint, SweepGradient};
 use waterui_graphics::color::{WorkingColor, working};
 
-use crate::component::GtkComponent;
 use crate::renderer::GtkRenderer;
-use crate::util::resolved_color_to_srgba_f64;
+use crate::util::{resolved_color_to_srgba_f64, store_watcher_guard, subscribe_then_get};
 
 const ANGULAR_SEGMENTS: usize = 720;
 
-impl GtkComponent for Native<Gradient> {
-    fn render(self, _env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        let gradient = self.into_inner();
-        let mut stops = match gradient.paint() {
-            Paint::Linear(paint) => paint.stops.clone(),
-            Paint::Radial(paint) => paint.stops.clone(),
-            Paint::Sweep(paint) => paint.stops.clone(),
-            Paint::Mesh(_) => {
-                unreachable!("Native<Gradient> never carries a mesh paint")
-            }
-            Paint::Solid(_) | Paint::Image(_) | Paint::Shader(_) | Paint::Transformed(_) => {
-                unreachable!("a Gradient only carries linear, radial, or sweep paints")
-            }
-        };
-        stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-        assert!(!stops.is_empty(), "gradient must contain at least one stop");
+/// Renders a `WaterUI` `Gradient` as a reactive Cairo `DrawingArea`.
+pub(crate) fn render_gradient(
+    gradient: &Gradient,
+    env: &Environment,
+    _renderer: &mut GtkRenderer,
+) -> Widget {
+    let resolved = gradient.resolve(env);
+    let area = gtk4::DrawingArea::new();
+    area.set_hexpand(true);
+    area.set_vexpand(true);
 
-        let area = gtk4::DrawingArea::new();
-        area.set_hexpand(true);
-        area.set_vexpand(true);
+    let paint_cell = Rc::new(RefCell::new(Paint::Solid(WorkingColor::TRANSPARENT)));
+    let (initial_paint, guard) = subscribe_then_get(&resolved, {
+        let area = area.clone();
+        let paint_cell = Rc::clone(&paint_cell);
+        move |ctx| {
+            let next = ctx.into_value();
+            let area = area.clone();
+            let paint_cell = Rc::clone(&paint_cell);
+            glib::idle_add_local_once(move || {
+                *paint_cell.borrow_mut() = next;
+                area.queue_draw();
+            });
+        }
+    });
+    *paint_cell.borrow_mut() = initial_paint;
+    store_watcher_guard(&area, Box::new(guard));
 
-        area.set_draw_func(move |_area, cr, width, height| {
-            let width = f64::from(width);
-            let height = f64::from(height);
-            // GTK invokes the draw func before allocation (and while hidden)
-            // with zero geometry; a zero-area surface has nothing to paint.
-            if width <= 0.0 || height <= 0.0 {
+    area.set_draw_func(move |_area, cr, width, height| {
+        let width = f64::from(width);
+        let height = f64::from(height);
+        // GTK invokes the draw func before allocation (and while hidden)
+        // with zero geometry; a zero-area surface has nothing to paint.
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let paint = paint_cell.borrow();
+        cr.new_path();
+        cr.rectangle(0.0, 0.0, width, height);
+        fill_current_path_with_paint(cr, &paint, width, height);
+    });
+
+    area.upcast()
+}
+
+/// Fills the current Cairo path with `paint` across a `(width, height)` box.
+pub(crate) fn fill_current_path_with_paint(
+    cr: &gtk4::cairo::Context,
+    paint: &Paint,
+    width: f64,
+    height: f64,
+) {
+    match paint {
+        Paint::Solid(color) => {
+            let (red, green, blue, alpha) = to_rgba(*color);
+            cr.set_source_rgba(red, green, blue, alpha);
+            cr.fill().expect("failed to draw solid paint");
+        }
+        Paint::Linear(linear) => {
+            let mut stops = linear.stops.clone();
+            stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            assert!(!stops.is_empty(), "gradient must contain at least one stop");
+            let cairo = gtk4::cairo::LinearGradient::new(
+                linear.start.x * width,
+                linear.start.y * height,
+                linear.end.x * width,
+                linear.end.y * height,
+            );
+            for stop in &stops {
+                let (red, green, blue, alpha) = to_rgba(stop.color);
+                cairo.add_color_stop_rgba(f64::from(stop.offset), red, green, blue, alpha);
+            }
+            cr.set_source(&cairo)
+                .expect("failed to bind linear gradient source");
+            cr.fill().expect("failed to draw linear gradient");
+        }
+        Paint::Radial(radial) => {
+            let mut stops = radial.stops.clone();
+            stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            assert!(!stops.is_empty(), "gradient must contain at least one stop");
+            let scale = width.min(height);
+            let start_radius = radial.start_radius * scale;
+            let end_radius = radial.end_radius * scale;
+            assert!(end_radius > 0.0, "radial gradient end radius must be > 0");
+            let cairo = gtk4::cairo::RadialGradient::new(
+                radial.start_center.x * width,
+                radial.start_center.y * height,
+                start_radius,
+                radial.end_center.x * width,
+                radial.end_center.y * height,
+                end_radius,
+            );
+            for stop in &stops {
+                let normalized = (end_radius - start_radius)
+                    .mul_add(f64::from(stop.offset), start_radius)
+                    / end_radius;
+                let (red, green, blue, alpha) = to_rgba(stop.color);
+                cairo.add_color_stop_rgba(normalized, red, green, blue, alpha);
+            }
+            cr.set_source(&cairo)
+                .expect("failed to bind radial gradient source");
+            cr.fill().expect("failed to draw radial gradient");
+        }
+        Paint::Sweep(sweep) => {
+            let mut stops = sweep.stops.clone();
+            stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            assert!(!stops.is_empty(), "gradient must contain at least one stop");
+            cr.save().expect("failed to save cairo state");
+            cr.clip();
+            draw_angular_gradient(cr, sweep, stops.as_slice(), width, height);
+            cr.restore().expect("failed to restore cairo state");
+        }
+        Paint::Transformed(transformed) => {
+            fill_current_path_with_paint(cr, &transformed.paint, width, height);
+        }
+        Paint::Mesh(_) | Paint::Image(_) | Paint::Shader(_) => {
+            tracing::warn!("GTK Cairo shape/gradient path does not support {paint:?}");
+        }
+    }
+}
+
+/// Strokes the current Cairo path with `paint` and `line_width`.
+pub(crate) fn stroke_current_path_with_paint(
+    cr: &gtk4::cairo::Context,
+    paint: &Paint,
+    line_width: f64,
+    width: f64,
+    height: f64,
+) {
+    if line_width <= 0.0 {
+        return;
+    }
+    cr.set_line_width(line_width);
+    match paint {
+        Paint::Solid(color) => {
+            let (red, green, blue, alpha) = to_rgba(*color);
+            cr.set_source_rgba(red, green, blue, alpha);
+            cr.stroke().expect("failed to stroke solid shape");
+        }
+        Paint::Linear(linear) => {
+            let mut stops = linear.stops.clone();
+            stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            if stops.is_empty() {
                 return;
             }
-
-            match gradient.paint() {
-                Paint::Linear(paint) => {
-                    let cairo = gtk4::cairo::LinearGradient::new(
-                        paint.start.x * width,
-                        paint.start.y * height,
-                        paint.end.x * width,
-                        paint.end.y * height,
-                    );
-                    for stop in &stops {
-                        let (red, green, blue, alpha) = to_rgba(stop.color);
-                        cairo.add_color_stop_rgba(f64::from(stop.offset), red, green, blue, alpha);
-                    }
-                    cr.rectangle(0.0, 0.0, width, height);
-                    cr.set_source(&cairo)
-                        .expect("failed to bind linear gradient source");
-                    cr.fill().expect("failed to draw linear gradient");
-                }
-                Paint::Radial(paint) => {
-                    let scale = width.min(height);
-                    let start_radius = paint.start_radius * scale;
-                    let end_radius = paint.end_radius * scale;
-                    assert!(end_radius > 0.0, "radial gradient end radius must be > 0");
-
-                    let cairo = gtk4::cairo::RadialGradient::new(
-                        paint.start_center.x * width,
-                        paint.start_center.y * height,
-                        start_radius,
-                        paint.end_center.x * width,
-                        paint.end_center.y * height,
-                        end_radius,
-                    );
-                    for stop in &stops {
-                        let normalized = (end_radius - start_radius)
-                            .mul_add(f64::from(stop.offset), start_radius)
-                            / end_radius;
-                        let (red, green, blue, alpha) = to_rgba(stop.color);
-                        cairo.add_color_stop_rgba(normalized, red, green, blue, alpha);
-                    }
-                    cr.rectangle(0.0, 0.0, width, height);
-                    cr.set_source(&cairo)
-                        .expect("failed to bind radial gradient source");
-                    cr.fill().expect("failed to draw radial gradient");
-                }
-                Paint::Sweep(paint) => {
-                    draw_angular_gradient(cr, paint, stops.as_slice(), width, height);
-                }
-                Paint::Mesh(_) => {
-                    unreachable!("Native<Gradient> never carries a mesh paint")
-                }
-                Paint::Solid(_) | Paint::Image(_) | Paint::Shader(_) | Paint::Transformed(_) => {
-                    unreachable!("a Gradient only carries linear, radial, or sweep paints")
-                }
+            let cairo = gtk4::cairo::LinearGradient::new(
+                linear.start.x * width,
+                linear.start.y * height,
+                linear.end.x * width,
+                linear.end.y * height,
+            );
+            for stop in &stops {
+                let (red, green, blue, alpha) = to_rgba(stop.color);
+                cairo.add_color_stop_rgba(f64::from(stop.offset), red, green, blue, alpha);
             }
-        });
-
-        area.upcast()
+            cr.set_source(&cairo)
+                .expect("failed to bind linear gradient stroke source");
+            cr.stroke().expect("failed to stroke linear gradient shape");
+        }
+        Paint::Radial(radial) => {
+            let mut stops = radial.stops.clone();
+            stops.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+            let scale = width.min(height);
+            let start_radius = radial.start_radius * scale;
+            let end_radius = radial.end_radius * scale;
+            if stops.is_empty() || end_radius <= 0.0 {
+                return;
+            }
+            let cairo = gtk4::cairo::RadialGradient::new(
+                radial.start_center.x * width,
+                radial.start_center.y * height,
+                start_radius,
+                radial.end_center.x * width,
+                radial.end_center.y * height,
+                end_radius,
+            );
+            for stop in &stops {
+                let normalized = (end_radius - start_radius)
+                    .mul_add(f64::from(stop.offset), start_radius)
+                    / end_radius;
+                let (red, green, blue, alpha) = to_rgba(stop.color);
+                cairo.add_color_stop_rgba(normalized, red, green, blue, alpha);
+            }
+            cr.set_source(&cairo)
+                .expect("failed to bind radial gradient stroke source");
+            cr.stroke().expect("failed to stroke radial gradient shape");
+        }
+        Paint::Sweep(sweep) => {
+            if let Some(first) = sweep.stops.first() {
+                let (red, green, blue, alpha) = to_rgba(first.color);
+                cr.set_source_rgba(red, green, blue, alpha);
+                cr.stroke().expect("failed to stroke sweep gradient shape");
+            }
+        }
+        Paint::Transformed(transformed) => {
+            stroke_current_path_with_paint(cr, &transformed.paint, line_width, width, height);
+        }
+        Paint::Mesh(_) | Paint::Image(_) | Paint::Shader(_) => {
+            tracing::warn!("GTK Cairo shape stroke does not support {paint:?}");
+        }
     }
 }
 

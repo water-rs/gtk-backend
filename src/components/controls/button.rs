@@ -4,10 +4,11 @@ use std::cell::RefCell;
 
 use gtk4::Widget;
 use gtk4::prelude::*;
+use waterui_backend_core::ChildView;
 use waterui_controls::button::{ButtonConfig, ButtonStyle};
-use waterui_core::{Environment, Native};
+use waterui_core::Environment;
+use waterui_core::handler::ReportExtraction as _;
 
-use crate::component::GtkComponent;
 use crate::renderer::GtkRenderer;
 
 fn button_style_css_classes(style: ButtonStyle) -> &'static [&'static str] {
@@ -20,37 +21,39 @@ fn button_style_css_classes(style: ButtonStyle) -> &'static [&'static str] {
     }
 }
 
-impl GtkComponent for Native<ButtonConfig> {
-    /// Renders a `WaterUI` Button component as a GTK4 Button.
-    fn render(self, env: &Environment, renderer: &mut GtkRenderer) -> Widget {
-        let config = self.into_inner();
+/// Renders a `WaterUI` Button component as a GTK4 Button.
+pub(crate) fn render_button<C: ChildView<GtkRenderer>>(
+    config: ButtonConfig<C>,
+    env: &Environment,
+    renderer: &mut GtkRenderer,
+) -> Widget {
+    let (label, action, style, _size) = config.into_parts();
 
-        let button = gtk4::Button::new();
-        let borderless = matches!(
-            config.style,
-            ButtonStyle::Plain | ButtonStyle::Borderless | ButtonStyle::Link
-        );
-        button.set_has_frame(!borderless);
+    let button = gtk4::Button::new();
+    let borderless = matches!(
+        style,
+        ButtonStyle::Plain | ButtonStyle::Borderless | ButtonStyle::Link
+    );
+    button.set_has_frame(!borderless);
 
-        // Render the label view and set as button child
-        let label_widget = renderer.render(config.label, env);
-        button.set_child(Some(&label_widget));
+    // Render the label view and set as button child
+    let label_widget = renderer.render_child(label.build(), env);
+    button.set_child(Some(&label_widget));
 
-        // Connect click handler using RefCell for interior mutability
-        // since GTK's connect_clicked requires Fn, not FnMut
-        let action = RefCell::new(config.action);
-        let env_clone = env.clone();
-        button.connect_clicked(move |_| {
-            let mut action = action.borrow_mut();
-            (**action)(&env_clone);
-        });
+    // Connect click handler using RefCell for interior mutability
+    // since GTK's connect_clicked requires Fn, not FnMut
+    let action = RefCell::new(action);
+    let env_clone = env.clone();
+    button.connect_clicked(move |_| {
+        let mut action = action.borrow_mut();
+        (**action)(&env_clone).report_extraction();
+    });
 
-        for class_name in button_style_css_classes(config.style) {
-            button.add_css_class(class_name);
-        }
-
-        button.upcast()
+    for class_name in button_style_css_classes(style) {
+        button.add_css_class(class_name);
     }
+
+    button.upcast()
 }
 
 #[cfg(test)]

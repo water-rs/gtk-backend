@@ -18,11 +18,11 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use gdk4::prelude::DisplayExt;
 
-use waterui_graphics::cherenkov_gpu::interop::dmabuf::{
+use waterui_graphics::backend::cherenkov_gpu::interop::dmabuf::{
     DRM_FORMAT_ABGR8888, DRM_FORMAT_ABGR16161616F, DRM_FORMAT_ARGB8888, DRM_FORMAT_XBGR8888,
     DRM_FORMAT_XRGB8888, DmabufFormat, DmabufFrame,
 };
-use waterui_graphics::cherenkov_gpu::interop::{OutputAlpha, OutputColor, RgbAlpha};
+use waterui_graphics::backend::cherenkov_gpu::interop::{OutputAlpha, OutputColor, RgbAlpha};
 
 /// `linux/dma-buf.h`: the exported sync file waits on the buffer's
 /// writers (a reader's `POLLIN` equivalent).
@@ -116,27 +116,33 @@ pub const EXPORTABLE_FOURCCS: [u32; 5] = [
 pub fn display_formats(display: &gdk4::Display) -> Vec<DmabufFormat> {
     let accepted = display.dmabuf_formats();
     let mut declared: Vec<(u32, u64)> = Vec::new();
-    let mut negotiated: Vec<DmabufFormat> = Vec::new();
+    let mut grouped: Vec<(u32, Vec<u64>)> = Vec::new();
     for index in 0..accepted.n_formats() {
         let (fourcc, modifier) = accepted.format(index);
         declared.push((fourcc, modifier));
         if !EXPORTABLE_FOURCCS.contains(&fourcc) {
             continue;
         }
-        match negotiated.iter_mut().find(|format| format.fourcc == fourcc) {
-            Some(format) => {
-                if !format.modifiers.contains(&modifier) {
-                    format.modifiers.push(modifier);
+        match grouped.iter_mut().find(|(code, _)| *code == fourcc) {
+            Some((_, modifiers)) => {
+                if !modifiers.contains(&modifier) {
+                    modifiers.push(modifier);
                 }
             }
-            None => negotiated.push(DmabufFormat::new(
-                fourcc,
-                vec![modifier],
-                OutputColor::Srgb,
-                OutputAlpha::Premultiplied,
-            )),
+            None => grouped.push((fourcc, vec![modifier])),
         }
     }
+    let negotiated: Vec<DmabufFormat> = grouped
+        .into_iter()
+        .map(|(fourcc, modifiers)| {
+            DmabufFormat::new(
+                fourcc,
+                modifiers,
+                OutputColor::Srgb,
+                OutputAlpha::Premultiplied,
+            )
+        })
+        .collect();
     assert!(
         !negotiated.is_empty(),
         "the GdkDisplay offers no dma-buf formats the engine can export; \
@@ -177,7 +183,7 @@ pub fn release_unread(frame: DmabufFrame) {
 /// importable.
 pub fn texture(display: &gdk4::Display, frame: DmabufFrame) -> Option<gdk4::Texture> {
     for plane in &frame.planes {
-        if let Err(error) = import_sync_file(&plane.fd, frame.acquire.as_raw_fd()) {
+        if let Err(error) = import_sync_file(plane.fd(), frame.acquire.as_raw_fd()) {
             tracing::error!("[gtk-gpu] acquire fence import failed: {error}");
             release_unread(frame);
             return None;
@@ -201,16 +207,16 @@ pub fn texture(display: &gdk4::Display, frame: DmabufFrame) -> Option<gdk4::Text
         let index = u32::try_from(index).expect("a dmabuf plane index fits u32");
         // SAFETY: `frame` moves into the release closure below, keeping
         // every plane fd valid for the texture's whole life.
-        builder = unsafe { builder.set_fd(index, plane.fd.as_raw_fd()) }
-            .set_stride(index, plane.stride)
-            .set_offset(index, plane.offset);
+        builder = unsafe { builder.set_fd(index, plane.fd().as_raw_fd()) }
+            .set_stride(index, plane.stride())
+            .set_offset(index, plane.offset());
     }
 
     // SAFETY: `build_with_release_func` runs the closure exactly once
     // when the texture's last reference drops; on the GTK error path the
     // closure is never run and the frame inside is reported.
     match unsafe {
-        builder.build_with_release_func(move || match export_sync_file(&frame.planes[0].fd) {
+        builder.build_with_release_func(move || match export_sync_file(frame.planes[0].fd()) {
             Ok(release) => frame.release(release),
             Err(error) => {
                 tracing::error!(

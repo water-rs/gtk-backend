@@ -7,7 +7,7 @@ use gdk4::prelude::ToplevelExt as _;
 use glib::object::{Cast as _, ObjectExt as _};
 use gtk4::prelude::GtkWindowExt;
 use gtk4::{Application, ApplicationWindow};
-use nami::{Binding, Computed, Signal, SignalExt as _, signal::IntoComputed as _};
+use nami::{Binding, Computed, Signal, SignalExt as _};
 use num_traits::ToPrimitive as _;
 use waterui::window::{
     ResolvedWindowBackground, WindowBackground, WindowIcon, WindowState, WindowStyle,
@@ -626,7 +626,7 @@ pub fn apply_window_placement(
     let display = gdk4::Display::default().unwrap_or_else(|| {
         panic!(
             "window placement requested {:?} but GDK has no default display",
-            placement.monitor
+            placement.monitor()
         )
     });
     let monitors = display.monitors();
@@ -640,10 +640,10 @@ pub fn apply_window_placement(
     assert!(
         monitors.n_items() > 0,
         "window placement requested {:?} but GDK reports no monitors",
-        placement.monitor
+        placement.monitor()
     );
 
-    let resolved = match placement.monitor {
+    let resolved = match placement.monitor() {
         MonitorSelector::Primary => monitor_at(0),
         MonitorSelector::Pointer => pointer_monitor(&display).or_else(|| monitor_at(0)),
         MonitorSelector::Focused => application
@@ -655,7 +655,7 @@ pub fn apply_window_placement(
     let Some(gdk_monitor) = resolved else {
         panic!(
             "GDK reported monitors but none resolved for {:?}",
-            placement.monitor
+            placement.monitor()
         );
     };
 
@@ -669,16 +669,16 @@ pub fn apply_window_placement(
             monitor_coordinate(frame.height()),
         ),
     );
-    let monitor = waterui::window::Monitor {
-        frame: logical,
-        visible_frame: x11_visible_frame(&display, &gdk_monitor).unwrap_or(logical),
-        scale_factor: f64::from(gdk_monitor.scale_factor()),
-        name: gdk_monitor
+    let monitor = waterui::window::Monitor::new(
+        logical,
+        x11_visible_frame(&display, &gdk_monitor).unwrap_or(logical),
+        f64::from(gdk_monitor.scale_factor()),
+        gdk_monitor
             .connector()
             .map(|connector| waterui_core::Str::from(connector.to_string())),
-    };
+    );
 
-    let rect = (placement.place)(&monitor);
+    let rect = (placement.place())(&monitor);
     window.set_default_size(
         pointer_coordinate(f64::from(rect.width())),
         pointer_coordinate(f64::from(rect.height())),
@@ -859,7 +859,7 @@ pub fn painted_background(
                 unreachable!("every material was mapped to an opaque background above")
             }
         })
-        .into_computed()
+        .computed()
 }
 
 /// Applies the window's reactive background to a GTK window and keeps
@@ -905,7 +905,7 @@ mod placement_x11_tests {
     use std::ffi::{c_int, c_uchar, c_ulong, c_void};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
-    use waterui::window::{MonitorSelector, WindowPlacement};
+    use waterui::window::MonitorSelector;
     use waterui_core::layout::{Point, Rect, Size};
 
     type XWindow = c_ulong;
@@ -1243,28 +1243,29 @@ mod placement_x11_tests {
             .expect("GTK application failed to register");
         let placed = Rc::new(RefCell::new((0.0f64, 0.0f64, 0.0f64)));
         let seen = Rc::new(RefCell::new((0.0f64, 0.0f64, 0.0f64, 0.0f64)));
-        let placement = WindowPlacement {
-            monitor: MonitorSelector::Pointer,
-            place: Rc::new({
+        let parts = waterui::window::Window::new("", || ())
+            .placement(MonitorSelector::Pointer, {
                 let placed = Rc::clone(&placed);
                 let seen = Rc::clone(&seen);
                 move |m| {
-                    let x = m.frame.x() + 40.0;
-                    let y = m.frame.y() + 50.0;
-                    *placed.borrow_mut() = (f64::from(x), f64::from(y), m.scale_factor);
+                    let frame = m.frame();
+                    let x = frame.x() + 40.0;
+                    let y = frame.y() + 50.0;
+                    *placed.borrow_mut() = (f64::from(x), f64::from(y), m.scale_factor());
                     *seen.borrow_mut() = (
-                        f64::from(m.frame.x()),
-                        f64::from(m.frame.y()),
-                        f64::from(m.frame.width()),
-                        f64::from(m.frame.height()),
+                        f64::from(frame.x()),
+                        f64::from(frame.y()),
+                        f64::from(frame.width()),
+                        f64::from(frame.height()),
                     );
                     Rect::new(Point::new(x, y), Size::new(300.0, 200.0))
                 }
-            }),
-        };
+            })
+            .into_parts(&Environment::new());
+        let placement = parts.placement().expect("window has placement");
         let window = ApplicationWindow::new(&app);
         window.set_child(Some(&gtk4::Label::new(Some("placement probe"))));
-        apply_window_placement(&window, &placement, &app);
+        apply_window_placement(&window, placement, &app);
         window.present();
         // Wait on the real map: the toplevel has a surface once the server
         // (and WM, if any) has mapped it. Fails, never hangs, after 10s.

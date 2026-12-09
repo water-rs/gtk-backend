@@ -7,13 +7,13 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{Orientation, Widget};
 use nami::Signal;
+use waterui_backend_core::{Child, ChildView};
+use waterui_core::Environment;
 use waterui_core::layout::{Layout, StretchAxis};
-use waterui_core::views::{SharedAnyViews, ViewSnapshot, Views};
-use waterui_core::{AnyView, Environment, Native};
+use waterui_core::views::SharedAnyViews;
 use waterui_layout::container::LazyContainer;
 use waterui_layout::stack::{LazyStackAxis, lazy_stack_axis};
 
-use crate::component::GtkComponent;
 use crate::components::fixed_container_widget::WuiFixedContainer;
 use crate::components::layout::keyed_model::{KeyedModel, list_item_id};
 use crate::layout::proposal::{install_axis_provider, set_scroll_axes};
@@ -24,130 +24,133 @@ use crate::util::{ScopedCss, store_watcher_guard};
 /// lazy stack's `ListView`.
 const CSS_CLASS_LAZY_STACK: &str = "waterui-lazy-stack";
 
-impl GtkComponent for Native<LazyContainer> {
-    fn render(self, env: &Environment, _renderer: &mut GtkRenderer) -> Widget {
-        let (layout, contents) = self.into_inner().into_inner();
-        let contents = SharedAnyViews::from(contents);
-        let env = env.clone();
+/// Renders a `LazyContainer` as a GTK4 `ListView` (for stacks) or a
+/// [`WuiFixedContainer`] (for non-virtualizing layouts).
+pub(crate) fn render_lazy_container<C: ChildView<GtkRenderer>>(
+    container: LazyContainer<C>,
+    env: &Environment,
+    _renderer: &mut GtkRenderer,
+) -> Widget {
+    let (layout, contents) = container.into_inner();
+    let contents: SharedAnyViews<Child<GtkRenderer>> =
+        SharedAnyViews::from(contents.map_views(C::into_child));
+    let env = env.clone();
 
-        let model = Rc::new(KeyedModel::new());
-        let initial_snapshot = contents.snapshot();
-        let initial_ids = initial_snapshot
-            .range()
-            .map(|index| {
-                let id = initial_snapshot
-                    .get_id(index)
-                    .expect("LazyContainer contents must provide an ID for every child");
-                i32::from(*id)
-            })
-            .collect::<Vec<_>>();
-        model.reconcile(&initial_ids);
+    let model = Rc::new(KeyedModel::new());
+    let initial_snapshot = contents.snapshot();
+    let initial_ids = initial_snapshot
+        .range()
+        .map(|index| {
+            let id = initial_snapshot
+                .get_id(index)
+                .expect("LazyContainer contents must provide an ID for every child");
+            i32::from(id)
+        })
+        .collect::<Vec<_>>();
+    model.reconcile(&initial_ids);
 
-        // The axis and spacing come from the layout the container was built
-        // with. Deriving the axis from `Layout::stretch_axis` instead — a
-        // different question — is what laid every lazy `HStack` out vertically
-        // once the stacks became content-sized. Layouts that do not virtualize
-        // (the snackbar overlay's `AbsoluteLayout` layer) materialize into a
-        // `WuiFixedContainer` instead.
-        let Some(axis) = lazy_stack_axis(layout.as_ref()) else {
-            return render_fixed(layout, &contents, &env);
-        };
-        let (orientation, spacing) = match &axis {
-            LazyStackAxis::Vertical { spacing, .. } => (Orientation::Vertical, spacing.snapshot()),
-            LazyStackAxis::Horizontal { spacing, .. } => {
-                (Orientation::Horizontal, spacing.snapshot())
-            }
-        };
-        let (scrolls_h, scrolls_v) = match orientation {
-            Orientation::Vertical => (false, true),
-            _ => (true, false),
-        };
+    // The axis and spacing come from the layout the container was built
+    // with. Deriving the axis from `Layout::stretch_axis` instead — a
+    // different question — is what laid every lazy `HStack` out vertically
+    // once the stacks became content-sized. Layouts that do not virtualize
+    // (the snackbar overlay's `AbsoluteLayout` layer) materialize into a
+    // `WuiFixedContainer` instead.
+    let Some(axis) = lazy_stack_axis(layout.as_ref()) else {
+        return render_fixed(layout, &contents, &env);
+    };
+    let (orientation, spacing) = match &axis {
+        LazyStackAxis::Vertical { spacing, .. } => (Orientation::Vertical, spacing.snapshot()),
+        LazyStackAxis::Horizontal { spacing, .. } => (Orientation::Horizontal, spacing.snapshot()),
+    };
+    let (scrolls_h, scrolls_v) = match orientation {
+        Orientation::Vertical => (false, true),
+        _ => (true, false),
+    };
 
-        // GtkListView exposes no inter-row spacing property (that one is
-        // GridView's); the stack's spacing becomes a margin on the bound child
-        // instead, which GTK's list machinery honours as the row gap.
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "GTK spacing is integer pixels while WaterUI layout is f32"
-        )]
-        let spacing_px = spacing.max(0.0) as i32;
+    // GtkListView exposes no inter-row spacing property (that one is
+    // GridView's); the stack's spacing becomes a margin on the bound child
+    // instead, which GTK's list machinery honours as the row gap.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "GTK spacing is integer pixels while WaterUI layout is f32"
+    )]
+    let spacing_px = spacing.max(0.0) as i32;
 
-        // Create factory for lazy binding
-        let factory = gtk4::SignalListItemFactory::new();
-        wire_factory(
-            &factory,
-            contents.clone(),
-            env,
-            orientation,
-            spacing_px,
-            (scrolls_h, scrolls_v),
-        );
+    // Create factory for lazy binding
+    let factory = gtk4::SignalListItemFactory::new();
+    wire_factory(
+        &factory,
+        contents.clone(),
+        env,
+        orientation,
+        spacing_px,
+        (scrolls_h, scrolls_v),
+    );
 
-        // Create ListView (NO ScrolledWindow - parent handles scrolling)
-        let selection = gtk4::NoSelection::new(Some(model.store()));
-        let list_view = gtk4::ListView::new(Some(selection), Some(factory));
-        list_view.set_orientation(orientation);
-        // The stack's cross-axis alignment is *not* mapped onto
-        // `halign`/`valign` here: those are GTK-parent hints, and
-        // `gtk_widget_adjust_size_allocation` clamps any non-`Fill`
-        // allocation back to the widget's natural size — which for a lazy
-        // list is the rows' intrinsic extent, shrinking fill-requesting rows
-        // (`max_width(f32::INFINITY)`) inside it. Alignment is the WaterUI
-        // placer's job: `WuiFixedContainer` positions the list at the frame
-        // `Layout::place` produced, and the list must keep `Fill` so GTK
-        // honours that frame.
-        list_view.set_hexpand(true);
-        list_view.set_vexpand(true);
+    // Create ListView (NO ScrolledWindow - parent handles scrolling)
+    let selection = gtk4::NoSelection::new(Some(model.store()));
+    let list_view = gtk4::ListView::new(Some(selection), Some(factory));
+    list_view.set_orientation(orientation);
+    // The stack's cross-axis alignment is *not* mapped onto
+    // `halign`/`valign` here: those are GTK-parent hints, and
+    // `gtk_widget_adjust_size_allocation` clamps any non-`Fill`
+    // allocation back to the widget's natural size — which for a lazy
+    // list is the rows' intrinsic extent, shrinking fill-requesting rows
+    // (`max_width(f32::INFINITY)`) inside it. Alignment is the WaterUI
+    // placer's job: `WuiFixedContainer` positions the list at the frame
+    // `Layout::place` produced, and the list must keep `Fill` so GTK
+    // honours that frame.
+    list_view.set_hexpand(true);
+    list_view.set_vexpand(true);
 
-        // A lazy stack is a layout container, not a `List`: the theme's
-        // `listview` chrome — the opaque `base_color` background and any
-        // border or shadow a theme may add — must not paint (it only went
-        // unnoticed while the widget's allocation collapsed to its natural
-        // cross extent). Row-state chrome (`:hover`, `:selected`, the focus
-        // ring) cannot appear: rows are created un-activatable and
-        // un-focusable, and `NoSelection` never sets `:selected`. Only
-        // `boxed-list`-style `List`s carry list chrome.
-        ScopedCss::attach(
-            &list_view,
-            CSS_CLASS_LAZY_STACK,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        )
-        .set_declarations("background: none; border: none; box-shadow: none;");
+    // A lazy stack is a layout container, not a `List`: the theme's
+    // `listview` chrome — the opaque `base_color` background and any
+    // border or shadow a theme may add — must not paint (it only went
+    // unnoticed while the widget's allocation collapsed to its natural
+    // cross extent). Row-state chrome (`:hover`, `:selected`, the focus
+    // ring) cannot appear: rows are created un-activatable and
+    // un-focusable, and `NoSelection` never sets `:selected`. Only
+    // `boxed-list`-style `List`s carry list chrome.
+    ScopedCss::attach(
+        &list_view,
+        CSS_CLASS_LAZY_STACK,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    )
+    .set_declarations("background: none; border: none; box-shadow: none;");
 
-        // A `ListView` fills its cross axis by construction: tiles span
-        // `max(natural, allocated)` across it and each row's `BinLayout`
-        // fills its tile, which is also what the `hexpand`/`vexpand` above
-        // already tell GTK parents. `LazyContainer::stretch_axis` reports
-        // `None` because it cannot enumerate lazy children — left unclaimed,
-        // a `.leading()` stack allocates the list only its intrinsic cross
-        // extent and rows that asked to fill (`max_width(f32::INFINITY)`)
-        // shrink inside it.
-        let fill_axis = match orientation {
-            Orientation::Vertical => StretchAxis::Horizontal,
-            _ => StretchAxis::Vertical,
-        };
-        install_axis_provider(list_view.upcast_ref(), move |_| fill_axis);
+    // A `ListView` fills its cross axis by construction: tiles span
+    // `max(natural, allocated)` across it and each row's `BinLayout`
+    // fills its tile, which is also what the `hexpand`/`vexpand` above
+    // already tell GTK parents. `LazyContainer::stretch_axis` reports
+    // `None` because it cannot enumerate lazy children — left unclaimed,
+    // a `.leading()` stack allocates the list only its intrinsic cross
+    // extent and rows that asked to fill (`max_width(f32::INFINITY)`)
+    // shrink inside it.
+    let fill_axis = match orientation {
+        Orientation::Vertical => StretchAxis::Horizontal,
+        _ => StretchAxis::Vertical,
+    };
+    install_axis_provider(list_view.upcast_ref(), move |_| fill_axis);
 
-        // Reconcile the GTK model by stable WaterUI child identity.
-        let contents_guard = contents.watch(.., {
+    // Reconcile the GTK model by stable WaterUI child identity.
+    let contents_guard = contents.watch(.., {
+        let model = Rc::clone(&model);
+        move |context, _change| {
+            let snapshot = context.value();
+            let ids = snapshot
+                .range()
+                .filter_map(|index| snapshot.get_id(index))
+                .map(i32::from)
+                .collect::<Vec<_>>();
             let model = Rc::clone(&model);
-            move |context, _change| {
-                let snapshot = context.value();
-                let ids = snapshot
-                    .range()
-                    .filter_map(|index| snapshot.get_id(index))
-                    .map(|id| i32::from(*id))
-                    .collect::<Vec<_>>();
-                let model = Rc::clone(&model);
-                glib::idle_add_local_once(move || {
-                    model.reconcile(&ids);
-                });
-            }
-        });
-        store_watcher_guard(&list_view, Box::new(contents_guard));
+            glib::idle_add_local_once(move || {
+                model.reconcile(&ids);
+            });
+        }
+    });
+    store_watcher_guard(&list_view, Box::new(contents_guard));
 
-        list_view.upcast()
-    }
+    list_view.upcast()
 }
 
 /// Wires the factory's row lifecycle: an empty placeholder box on setup, the
@@ -155,7 +158,7 @@ impl GtkComponent for Native<LazyContainer> {
 /// unbind.
 fn wire_factory(
     factory: &gtk4::SignalListItemFactory,
-    contents: SharedAnyViews<AnyView>,
+    contents: SharedAnyViews<Child<GtkRenderer>>,
     env: Environment,
     orientation: Orientation,
     spacing_px: i32,
@@ -177,16 +180,15 @@ fn wire_factory(
             .get_id(index)
             .expect("GTK LazyContainer position must exist in WaterUI contents");
         assert_eq!(
-            i32::from(*current_id),
+            i32::from(current_id),
             id,
             "GTK LazyContainer model position must match WaterUI contents"
         );
 
         // Reconstruct view lazily
         if let Some(view) = snapshot.get_view(index) {
-            // Render with a fresh renderer to avoid holding a raw pointer.
             let mut renderer = GtkRenderer::new();
-            let widget = renderer.render_any(view, &env);
+            let widget = renderer.render_child(view, &env);
             if spacing_px > 0 {
                 match orientation {
                     Orientation::Vertical => widget.set_margin_bottom(spacing_px),
@@ -220,7 +222,7 @@ fn wire_factory(
 /// virtualization would buy nothing.
 fn render_fixed(
     layout: Box<dyn Layout>,
-    contents: &SharedAnyViews<AnyView>,
+    contents: &SharedAnyViews<Child<GtkRenderer>>,
     env: &Environment,
 ) -> Widget {
     let container = WuiFixedContainer::new(layout, materialize_children(contents, env));
@@ -244,7 +246,7 @@ fn render_fixed(
 }
 
 fn materialize_children(
-    contents: &SharedAnyViews<AnyView>,
+    contents: &SharedAnyViews<Child<GtkRenderer>>,
     env: &Environment,
 ) -> Vec<(Widget, StretchAxis)> {
     let snapshot = contents.snapshot();
@@ -253,7 +255,7 @@ fn materialize_children(
         .filter_map(|index| snapshot.get_view(index))
         .map(|view| {
             let mut renderer = GtkRenderer::new();
-            renderer.render_any_with_axis(view, env)
+            renderer.render_child_with_axis(view, env)
         })
         .collect()
 }
@@ -283,14 +285,16 @@ mod tests {
         init();
         let env = Environment::new();
         let mut renderer = GtkRenderer::new();
-        let list = Native::new(LazyContainer::new(
-            VStackLayout {
-                alignment: HorizontalAlignment::Leading,
-                spacing: Computed::constant(0.0),
-            },
-            vec![Str::from("row")],
-        ))
-        .render(&env, &mut renderer);
+        let list = renderer.render(
+            LazyContainer::new(
+                VStackLayout {
+                    alignment: HorizontalAlignment::Leading,
+                    spacing: Computed::constant(0.0),
+                },
+                vec![Str::from("row")],
+            ),
+            &env,
+        );
 
         // The parent's `render_any_with_axis` records `LazyContainer`'s
         // declared axis — `None` — in its child list; the provider is what a

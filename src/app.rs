@@ -13,16 +13,18 @@ use gtk4::prelude::*;
 use nami::Computed;
 use native_executor::NativeExecutor;
 use waterui::app::{
-    App, AppParts, LastWindowPolicy, TerminationHandle, TerminationHost, TerminationKind,
+    App, AppMenuBar, LastWindowPolicy, TerminationHandle, TerminationHost, TerminationKind,
+    WindowSink, Windows,
 };
+use waterui::window::{Window, WindowChannel, WindowParts, WindowToolbar};
+use waterui_controls::label::SemanticLabel;
 use waterui_controls::menu::CloseWindowChord;
+use waterui_core::handler::ViewBuilder;
 use waterui_core::{Environment, View};
 
 use crate::menu_shortcuts::{arm_menu_bar, install_menu_shortcuts};
 use crate::renderer::GtkRenderer;
 use crate::util::{store_watcher_guards, subscribe_then_get};
-#[cfg(feature = "webview-system")]
-use crate::webview::ensure_webview_controller;
 use crate::window::{
     apply_window_background, create_window, install_inspect_gesture, painted_background,
 };
@@ -104,7 +106,7 @@ pub fn init_main_thread_executors() -> Option<waterui::inspector::InspectorRunti
     let inspector = waterui::inspector::maybe_init_from_env("gtk");
     let inspector_probe = inspector
         .as_ref()
-        .map(waterui::inspector::InspectorRuntime::runtime_probe);
+        .map(|runtime| runtime.task_probe() as std::sync::Arc<dyn waterui::task::RuntimeProbe>);
     // `activate` fires after `gtk4::init` opened the display, so GDK's
     // monitor refresh rate is queryable here.
     let _ = try_init_local_executor(waterui::task::monitored_local_executor_with_probes(
@@ -128,7 +130,7 @@ pub fn init_main_thread_executors() -> Option<waterui::inspector::InspectorRunti
 /// GTK pick the right size everywhere the icon appears. Without a staged
 /// bundle (bare `cargo run`, tests) the theme simply has no icon with that
 /// name and GTK falls back to its generic window icon.
-fn install_app_icon(app_id: &str, resources: &waterui_core::ResourceContext) {
+fn install_app_icon(app_id: &str, resources: &waterui_backend_core::ResourceContext) {
     gtk4::Window::set_default_icon_name(app_id);
     let bundle_root = waterui_assets::bundle_root(resources);
     let Some(resources_root) = bundle_root.parent() else {
@@ -354,21 +356,19 @@ impl GtkApp {
     #[must_use = "the returned value is the process exit status"]
     pub fn run<V: View + Clone + 'static>(self, view: V, env: Environment) -> i32 {
         let mut env = env;
-        waterui_core::install_application_resources(&mut env);
+        waterui_backend_core::install_application_resources(&mut env);
         // GTK draws text with Pango and owns no `parley` collection, so a
         // component that typesets text itself gets the system's fonts here,
         // once for the application rather than once per view.
         waterui_text::install_system_font_collection(&mut env);
-        #[cfg(feature = "webview-system")]
-        ensure_webview_controller(&mut env);
         let env = env;
 
         self.app.connect_activate(move |app| {
-            if let Some(app_id) = app.application_id() {
-                install_app_icon(
-                    app_id.as_str(),
-                    waterui_core::ResourceContext::from_environment(&env),
-                );
+            if let Some(app_id) = app.application_id()
+                && let Some(resources) =
+                    waterui_backend_core::ResourceContext::from_environment(&env)
+            {
+                install_app_icon(app_id.as_str(), resources);
             }
             let inspector = init_main_thread_executors();
             let app = app.clone();
@@ -378,7 +378,7 @@ impl GtkApp {
             // A bare view declares no menu bar, so no command binds the
             // platform's close chord and Close Window keeps it.
             if env.get::<CloseWindowChord>().is_none() {
-                env.insert(CloseWindowChord::new(&Computed::constant(Vec::new()), &env));
+                env.insert(CloseWindowChord::standard());
             }
             // `activate` returning with a zero use count shuts the run loop
             // down before the deferred window work runs; hold the application
@@ -429,16 +429,17 @@ impl GtkApp {
     ///
     /// Panics if the GPU runtime cannot be created.
     #[must_use = "the returned value is the process exit status"]
-    pub fn run_app(self, waterui_app: App) -> i32 {
-        let AppParts {
-            windows,
-            menu_bar,
-            env,
-            last_window,
-            termination,
-        } = waterui_app.into_parts();
-        let mut env = env;
-        waterui_core::install_application_resources(&mut env);
+    pub fn run_app<W: Windows, M: AppMenuBar>(self, waterui_app: App<W, M>) -> i32 {
+        let (windows, parts) = waterui_app.into_parts().take_windows();
+        let (menu_bar, mut parts) = parts.take_menu_bar();
+        let last_window = parts.last_window();
+        let termination = parts.take_termination();
+        let phase = parts.take_phase();
+        let mut env = parts.take_env();
+        let menu_bar = menu_bar
+            .into_declared()
+            .unwrap_or_else(|| Computed::constant(Vec::new()));
+        waterui_backend_core::install_application_resources(&mut env);
         // GTK draws text with Pango and owns no `parley` collection, so a
         // component that typesets text itself gets the system's fonts here,
         // once for the application rather than once per view.
@@ -468,28 +469,6 @@ impl GtkApp {
         // Every path that shows a window lands on the mounter, so
         // `placement` and `activation` resolve fresh on every show.
         let mount_window = window_mounter(self.app.clone(), std::rc::Rc::clone(&gate), menu_bar);
-        // Windows shown after startup — `conditional_window` cycles, second
-        // windows — arrive through the `WindowManager` hook the view tree
-        // calls `Window::show` on. They mount under the env `activate`
-        // finishes — `Quit`, the inspector, the webview controller and this
-        // `WindowManager` included — so the hook reads it out of a cell
-        // `activate` fills rather than cloning `env` before it is complete.
-        let activate_env = std::rc::Rc::new(std::cell::OnceCell::<Environment>::new());
-        env.insert(waterui::window::WindowManager::new({
-            let mount_window = std::rc::Rc::clone(&mount_window);
-            let activate_env = std::rc::Rc::clone(&activate_env);
-            move |window| {
-                mount_window(
-                    &window,
-                    activate_env
-                        .get()
-                        .expect("WindowManager::show before activate")
-                        .clone(),
-                );
-            }
-        }));
-        #[cfg(feature = "webview-system")]
-        ensure_webview_controller(&mut env);
 
         // The termination machine is the single authority for ending the
         // run: the `app.quit` action, the POSIX termination signals (unix) and
@@ -498,6 +477,9 @@ impl GtkApp {
         // the application itself while a request is in flight — and under
         // `StayResident` it is also what staying resident means.
         let _hold = install_quit_paths(&self.app, &gate);
+        let startup_windows = std::rc::Rc::new(std::cell::RefCell::new(Some(windows)));
+        let phase = std::rc::Rc::new(std::cell::RefCell::new(Some(phase)));
+        let phase_handle = std::rc::Rc::new(std::cell::OnceCell::new());
 
         self.app.connect_activate({
             let gate = std::rc::Rc::clone(&gate);
@@ -505,11 +487,14 @@ impl GtkApp {
                 let inspector = init_main_thread_executors();
                 let mut env = env.clone();
                 waterui::inspector::install(&mut env, inspector);
-                // `WindowManager::show` mounts read this env too. A remote
-                // re-activation re-fires `activate`, which keeps the first
-                // fill — the envs are equivalent.
-                let _ = activate_env.set(env.clone());
-                if windows.is_empty() {
+                if let Some(phase) = phase.borrow_mut().take() {
+                    let _ = phase_handle.set(phase.start(&env));
+                }
+                let Some(windows) = startup_windows.borrow_mut().take() else {
+                    return;
+                };
+                let initial = collect_windows(windows, &env, &mount_window);
+                if initial.is_empty() {
                     // A `Quit` application that declares no window ends at
                     // launch, the same required termination the last window
                     // closing files.
@@ -518,7 +503,7 @@ impl GtkApp {
                 }
                 // Every declared window mounts here; each one's own
                 // `placement` and `activation` apply on its own mount.
-                for window in &windows {
+                for window in initial {
                     mount_window(window, env.clone());
                 }
             }
@@ -534,106 +519,161 @@ impl GtkApp {
     }
 }
 
+/// A window's content builder erased behind one render closure so everything
+/// below the window dispatches statically through [`GtkRenderer`].
+type RootRenderer = std::rc::Rc<dyn Fn(&Environment) -> gtk4::Widget>;
+
+/// A `WaterUI` window converted into the form the GTK mounter owns.
+type RootWindow = WindowParts<RootRenderer, ()>;
+
+fn root_window<C: ViewBuilder, T: WindowToolbar>(
+    window: Window<C, T>,
+    env: &Environment,
+) -> RootWindow {
+    window.into_parts(env).map(
+        |content| -> RootRenderer {
+            std::rc::Rc::new(move |env| {
+                let mut renderer = GtkRenderer::new();
+                renderer.render(content.build(), env)
+            })
+        },
+        |_toolbar| (),
+    )
+}
+
+fn collect_windows<W: Windows, F>(
+    windows: W,
+    env: &Environment,
+    mount_window: &std::rc::Rc<F>,
+) -> Vec<RootWindow>
+where
+    F: Fn(RootWindow, Environment) + 'static,
+{
+    struct Collect<'a, F> {
+        initial: Vec<RootWindow>,
+        env: &'a Environment,
+        mount_window: &'a std::rc::Rc<F>,
+    }
+
+    impl<F: Fn(RootWindow, Environment) + 'static> WindowSink for Collect<'_, F> {
+        fn window<C: ViewBuilder, T: WindowToolbar>(&mut self, window: Window<C, T>) {
+            self.initial.push(root_window(window, self.env));
+        }
+
+        fn channel<C: ViewBuilder, T: WindowToolbar>(&mut self, channel: WindowChannel<C, T>) {
+            let mount_window = std::rc::Rc::clone(self.mount_window);
+            let channel_env = self.env.clone();
+            let queued = channel.connect(move |window| {
+                let env = channel_env.clone();
+                mount_window(root_window(window, &env), env);
+            });
+            self.initial.extend(
+                queued
+                    .into_iter()
+                    .map(|window| root_window(window, self.env)),
+            );
+        }
+    }
+
+    let mut collect = Collect {
+        initial: Vec::with_capacity(windows.len()),
+        env,
+        mount_window,
+    };
+    windows.for_each(&mut collect);
+    collect.initial
+}
+
 /// Mounts one `WaterUI` `Window` as a GTK `ApplicationWindow`, pulling the
 /// parts the mount needs out of the window's own record — every path that
 /// shows a window (the app's declared windows, windows opened later
-/// through the `WindowManager`, a window shown again after closing) lands
+/// through a `WindowChannel`, a window shown again after closing) lands
 /// here, so `placement` and `activation` resolve fresh on every show. Each
 /// mounted window arms the app's `menu_bar` chords in its own registry.
 fn window_mounter(
     app: Application,
     gate: std::rc::Rc<WindowGate>,
-    menu_bar: nami::Computed<Vec<waterui_controls::menu::Menu>>,
-) -> std::rc::Rc<impl Fn(&waterui::window::Window, Environment)> {
-    std::rc::Rc::new(
-        move |window: &waterui::window::Window, mut env: Environment| {
-            // A mount in flight holds the last-window quit decision off —
-            // the run may only end on zero windows once none is pending.
-            let pending = gate.track_mount();
-            let app = app.clone();
-            let content = window.content.build();
-            let title = window.display_title();
-            let background = window.background.clone();
-            let state = window.state.clone();
-            let attention = window.attention.clone();
-            let style = window.style.clone();
-            let icon = window.icon.clone();
-            // `WindowPlacement` is not `Clone` (it owns `Rc<dyn Fn>`), but
-            // the record stays the owner — the mount clones the shareable
-            // `place` handle and the copyable selector.
-            let placement =
-                window
-                    .placement
-                    .as_ref()
-                    .map(|placement| waterui::window::WindowPlacement {
-                        monitor: placement.monitor,
-                        place: std::rc::Rc::clone(&placement.place),
-                    });
-            let activation = window.activation;
-            let menu_bar = menu_bar.clone();
-            // See the `hold` rationale in `run`: the window takes over the
-            // application reference once it is presented.
-            let hold = app.hold();
-            spawn_local(async move {
-                let runtime = waterui_graphics::GpuRuntime::new()
-                    .await
-                    .unwrap_or_else(|error| panic!("GTK GPU runtime creation failed: {error}"));
-                env.insert(runtime);
-                if let Some(app_id) = app.application_id() {
-                    install_app_icon(
-                        app_id.as_str(),
-                        waterui_core::ResourceContext::from_environment(&env),
-                    );
-                }
-                let gtk_window = create_window(&app, "", 800, 600);
-                // The menu bar's source outlives every mounted menu, so it
-                // keeps the env from before the window's values join it;
-                // its actions run layered over the window's env.
-                let app_env = env.clone();
-                crate::theme::install(&mut env, gtk_window.upcast_ref());
-                install_inspect_gesture(&gtk_window, &env);
-                // Resolved after the theme is installed: an opaque window
-                // paints the theme's background colour.
-                apply_window_background(&gtk_window, &painted_background(&background, &env));
-                crate::window::apply_window_style(&gtk_window, &style);
-                crate::window::apply_window_icon(&gtk_window, &icon);
-                // Placement resolves its selector now — mount time — and
-                // only its size applies: GTK4 gives toplevels no position
-                // API.
-                if let Some(placement) = placement.as_ref() {
-                    crate::window::apply_window_placement(&gtk_window, placement, &app);
-                }
-                crate::window::apply_window_activation(&gtk_window, activation);
-                crate::window::install_window_state(gtk_window.upcast_ref(), &state);
-                crate::window::install_attention_settle(gtk_window.upcast_ref(), &attention);
+    menu_bar: nami::Computed<Vec<waterui_controls::menu::Menu<SemanticLabel>>>,
+) -> std::rc::Rc<impl Fn(RootWindow, Environment)> {
+    std::rc::Rc::new(move |window: RootWindow, mut env: Environment| {
+        // A mount in flight holds the last-window quit decision off —
+        // the run may only end on zero windows once none is pending.
+        let pending = gate.track_mount();
+        let app = app.clone();
+        let title = window.display_title();
+        let background = window.background().clone();
+        let state = window.state().clone();
+        let attention = window.attention().clone();
+        let style = window.style().clone();
+        let icon = window.icon().clone();
+        let activation = window.activation();
+        let menu_bar = menu_bar.clone();
+        // See the `hold` rationale in `run`: the window takes over the
+        // application reference once it is presented.
+        let hold = app.hold();
+        spawn_local(async move {
+            let runtime = waterui_graphics::GpuRuntime::new()
+                .await
+                .unwrap_or_else(|error| panic!("GTK GPU runtime creation failed: {error}"));
+            env.insert(runtime);
+            if let Some(app_id) = app.application_id()
+                && let Some(resources) =
+                    waterui_backend_core::ResourceContext::from_environment(&env)
+            {
+                install_app_icon(app_id.as_str(), resources);
+            }
+            let gtk_window = create_window(&app, "", 800, 600);
+            // The menu bar's source outlives every mounted menu, so it
+            // keeps the env from before the window's values join it;
+            // its actions run layered over the window's env.
+            let app_env = env.clone();
+            crate::theme::install(&mut env, gtk_window.upcast_ref());
+            install_inspect_gesture(&gtk_window, &env);
+            // Resolved after the theme is installed: an opaque window
+            // paints the theme's background colour.
+            apply_window_background(&gtk_window, &painted_background(&background, &env));
+            crate::window::apply_window_style(&gtk_window, &style);
+            crate::window::apply_window_icon(&gtk_window, &icon);
+            // Placement resolves its selector now — mount time — and
+            // only its size applies: GTK4 gives toplevels no position
+            // API.
+            if let Some(placement) = window.placement() {
+                crate::window::apply_window_placement(&gtk_window, placement, &app);
+            }
+            crate::window::apply_window_activation(&gtk_window, activation);
+            crate::window::install_window_state(gtk_window.upcast_ref(), &state);
+            crate::window::install_attention_settle(gtk_window.upcast_ref(), &attention);
+            window.arm_close_requests(&env);
+            window.arm_focus_requests({
+                let gtk_window = gtk_window.clone();
+                move || gtk_window.present()
+            });
 
-                let (initial_title, title_guard) = subscribe_then_get(&title, {
+            let (initial_title, title_guard) = subscribe_then_get(&title, {
+                let gtk_window = gtk_window.clone();
+                move |ctx| {
+                    let title_text = ctx.into_value().as_str().to_owned();
                     let gtk_window = gtk_window.clone();
-                    move |ctx| {
-                        let title_text = ctx.into_value().as_str().to_owned();
-                        let gtk_window = gtk_window.clone();
-                        glib::idle_add_local_once(move || {
-                            gtk_window.set_title(Some(&title_text));
-                        });
-                    }
-                });
-                gtk_window.set_title(Some(initial_title.as_str()));
-                store_watcher_guards(&gtk_window, vec![title_guard]);
+                    glib::idle_add_local_once(move || {
+                        gtk_window.set_title(Some(&title_text));
+                    });
+                }
+            });
+            gtk_window.set_title(Some(initial_title.as_str()));
+            store_watcher_guards(&gtk_window, vec![title_guard]);
 
-                install_menu_shortcuts(gtk_window.upcast_ref(), &mut env);
-                arm_menu_bar(&env, &menu_bar, &app_env);
-                let mut renderer = GtkRenderer::new();
-                let widget = renderer.render_any(content, &env);
-                gtk_window.set_child(Some(&widget));
-                gtk_window.present();
-                drop(hold);
-                // The mount ends once the window presents — or earlier if
-                // the task dies — and the gate re-checks for emptiness.
-                drop(pending);
-            })
-            .detach();
-        },
-    )
+            install_menu_shortcuts(gtk_window.upcast_ref(), &mut env);
+            arm_menu_bar(&env, &menu_bar, &app_env);
+            let widget = (window.content())(&env);
+            gtk_window.set_child(Some(&widget));
+            gtk_window.present();
+            drop(hold);
+            // The mount ends once the window presents — or earlier if
+            // the task dies — and the gate re-checks for emptiness.
+            drop(pending);
+        })
+        .detach();
+    })
 }
 
 /// Wires GTK's quit paths into the termination machine.
@@ -738,7 +778,8 @@ mod tests {
         let assets_dir = resources_root.join("waterui_assets");
         std::fs::create_dir_all(&icons_dir).unwrap();
         std::fs::create_dir_all(&assets_dir).unwrap();
-        let context = waterui_core::ResourceContext::new(&assets_dir, resources_root.join("fonts"));
+        let context =
+            waterui_backend_core::ResourceContext::new(&assets_dir, resources_root.join("fonts"));
 
         install_app_icon("com.example.gtk_test", &context);
 
@@ -802,9 +843,9 @@ mod tests {
     /// An app whose `on_quit_request` answers what is sent on the returned
     /// channel, and whose `on_terminate` needs further main-context
     /// iterations to finish, so a caller that returns early is caught.
-    fn hooked_app(session: &FakeSession) -> (App, async_channel::Sender<QuitReply>) {
+    fn hooked_app(session: &FakeSession) -> (App<()>, async_channel::Sender<QuitReply>) {
         let (replies, answer) = async_channel::unbounded();
-        let app = App::new_with_windows(Vec::new(), Environment::new())
+        let app = App::new(Environment::new())
             .on_quit_request({
                 let session = session.clone();
                 move || {
@@ -826,12 +867,12 @@ mod tests {
     /// Starts the machine against `session` the way `run_app` starts it
     /// against the `GtkApplication`.
     fn start(
-        app: App,
+        app: App<()>,
         session: FakeSession,
     ) -> (std::rc::Rc<SessionEnd<FakeSession>>, TerminationHandle) {
         let _ = try_init_local_executor(GtkMainThreadExecutor);
         let session_end = std::rc::Rc::new(SessionEnd::new(session));
-        let termination = app.into_parts().termination.start(
+        let termination = app.into_parts().into_termination().start(
             &mut Environment::new(),
             GtkTerminationHost {
                 session: std::rc::Rc::clone(&session_end),
