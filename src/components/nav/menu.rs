@@ -182,7 +182,7 @@ fn append_command_button<S>(
 /// `App::on_quit_request` still decides. `None` where `env` has no `Quit`:
 /// hosts without an application quit never install one.
 pub(crate) fn quit_command(env: &Environment) -> Option<ResolvedCommand> {
-    let quit = env.get::<Quit>()?.clone();
+    let quit = env.extract::<Quit>().ok()?;
     Some(
         "Quit"
             .action(move || quit.request())

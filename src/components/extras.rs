@@ -535,24 +535,21 @@ pub(crate) fn render_list_row<C: ChildView<GtkRenderer>>(
         store_watcher_guard(&value_widget, Box::new(guard));
     }
 
-    let container = match layout {
-        waterui_controls::list::RowLayout::Detail => {
-            let col = gtk4::Box::new(Orientation::Vertical, 2);
-            label_widget.set_halign(Align::Start);
-            value_widget.set_halign(Align::Start);
-            col.append(&label_widget);
-            col.append(&value_widget);
-            col
-        }
-        _ => {
-            let row = gtk4::Box::new(Orientation::Horizontal, 8);
-            label_widget.set_hexpand(true);
-            label_widget.set_halign(Align::Start);
-            value_widget.set_halign(Align::End);
-            row.append(&label_widget);
-            row.append(&value_widget);
-            row
-        }
+    let container = if layout == waterui_controls::list::RowLayout::Detail {
+        let col = gtk4::Box::new(Orientation::Vertical, 2);
+        label_widget.set_halign(Align::Start);
+        value_widget.set_halign(Align::Start);
+        col.append(&label_widget);
+        col.append(&value_widget);
+        col
+    } else {
+        let row = gtk4::Box::new(Orientation::Horizontal, 8);
+        label_widget.set_hexpand(true);
+        label_widget.set_halign(Align::Start);
+        value_widget.set_halign(Align::End);
+        row.append(&label_widget);
+        row.append(&value_widget);
+        row
     };
     container.set_hexpand(true);
     container.upcast()
