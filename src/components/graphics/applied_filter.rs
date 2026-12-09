@@ -301,6 +301,15 @@ impl FilteredHost {
     fn new() -> Self {
         glib::Object::new()
     }
+
+    /// Whether Vulkan device and effect setup finished and the current child
+    /// contents have been filtered.
+    #[cfg(feature = "preview")]
+    #[must_use]
+    pub(crate) fn is_settled(&self) -> bool {
+        let state = self.imp().state.borrow();
+        state.setup_phase == SetupPhase::Ready && !state.capture_dirty
+    }
 }
 
 /// Builds the filtered-container widget hosting `content` under the erased
