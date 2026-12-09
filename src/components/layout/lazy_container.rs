@@ -10,7 +10,7 @@ use nami::Signal;
 use waterui_backend_core::{Child, ChildView};
 use waterui_core::Environment;
 use waterui_core::layout::{Layout, StretchAxis};
-use waterui_core::views::{SharedAnyViews, ViewSnapshot, Views};
+use waterui_core::views::SharedAnyViews;
 use waterui_layout::container::LazyContainer;
 use waterui_layout::stack::{LazyStackAxis, lazy_stack_axis};
 
@@ -44,7 +44,7 @@ pub(crate) fn render_lazy_container<C: ChildView<GtkRenderer>>(
             let id = initial_snapshot
                 .get_id(index)
                 .expect("LazyContainer contents must provide an ID for every child");
-            i32::from(*id)
+            i32::from(id)
         })
         .collect::<Vec<_>>();
     model.reconcile(&initial_ids);
@@ -140,7 +140,7 @@ pub(crate) fn render_lazy_container<C: ChildView<GtkRenderer>>(
             let ids = snapshot
                 .range()
                 .filter_map(|index| snapshot.get_id(index))
-                .map(|id| i32::from(*id))
+                .map(i32::from)
                 .collect::<Vec<_>>();
             let model = Rc::clone(&model);
             glib::idle_add_local_once(move || {
@@ -180,7 +180,7 @@ fn wire_factory(
             .get_id(index)
             .expect("GTK LazyContainer position must exist in WaterUI contents");
         assert_eq!(
-            i32::from(*current_id),
+            i32::from(current_id),
             id,
             "GTK LazyContainer model position must match WaterUI contents"
         );

@@ -653,7 +653,7 @@ mod webkitgtk {
     /// response takes over. The construction references of the stream and the
     /// `WebKitURISchemeResponse` are balanced here.
     fn finish_scheme_request(request: *mut WebKitURISchemeRequest, response: &AssetResponse) {
-        let body = &response.body;
+        let body = response.body();
         // `g_malloc(0)` returns NULL; an empty body is a zero-length stream
         // with no buffer at all.
         let data = if body.is_empty() {
@@ -692,7 +692,7 @@ mod webkitgtk {
         unsafe {
             webkit_uri_scheme_response_set_status(
                 scheme_response,
-                c_uint::from(response.status),
+                c_uint::from(response.status()),
                 std::ptr::null(),
             );
         }
@@ -703,7 +703,7 @@ mod webkitgtk {
             !headers.is_null(),
             "soup_message_headers_new returned null (fast-fail)"
         );
-        for (name, value) in &response.headers {
+        for (name, value) in response.headers() {
             let (Some(name), Some(value)) = (cstring(name.as_str()), cstring(value.as_str()))
             else {
                 // A header with an interior NUL cannot be expressed on the wire.
@@ -2711,13 +2711,13 @@ unsafe extern "C" fn on_script_message_received(
 
     if !document_may_use_bridge(&data.shared, &view) {
         tracing::warn!(
-            handler = %request.name,
+            handler = %request.name(),
             "a document outside the bridge origin policy tried to call a WaterUI handler"
         );
         deliver_reply(
             &view,
             &bridge::Reply::failure("this document may not use the WaterUI bridge"),
-            request.id,
+            request.id(),
         );
         return;
     }
@@ -2728,29 +2728,30 @@ unsafe extern "C" fn on_script_message_received(
         .shared
         .handler_callbacks
         .borrow()
-        .get(&request.name)
+        .get(request.name())
         .cloned();
     let Some(handler) = handler else {
         tracing::warn!(
-            handler = %request.name,
+            handler = %request.name(),
             "page script called a WaterUI handler that is not registered"
         );
         deliver_reply(
             &view,
-            &bridge::Reply::failure(&format!("no WaterUI handler named `{}`", request.name)),
-            request.id,
+            &bridge::Reply::failure(&format!("no WaterUI handler named `{}`", request.name())),
+            request.id(),
         );
         return;
     };
 
     // Handlers are asynchronous, so the promise settles when the future
     // completes rather than when this callback returns.
-    let future = handler(&request.payload);
+    let future = handler(request.payload());
     // Weak across the await: a handler is free to await while the view it was
     // called from is torn down, and the reply then has nowhere to go. Carrying a
     // raw `WebKitWebView` pointer through the await evaluated JavaScript in freed
     // memory instead.
     let view = data.view.clone();
+    let request_id = request.id();
     executor_core::spawn_local(async move {
         let reply = match future.await {
             Ok(reply) => bridge::Reply::from(reply),
@@ -2762,7 +2763,7 @@ unsafe extern "C" fn on_script_message_received(
             );
             return;
         };
-        deliver_reply(&view, &reply, request.id);
+        deliver_reply(&view, &reply, request_id);
     })
     .detach();
 }

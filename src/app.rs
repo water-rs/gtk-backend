@@ -364,11 +364,11 @@ impl GtkApp {
         let env = env;
 
         self.app.connect_activate(move |app| {
-            if let Some(app_id) = app.application_id() {
-                install_app_icon(
-                    app_id.as_str(),
-                    waterui_backend_core::ResourceContext::from_environment(&env),
-                );
+            if let Some(app_id) = app.application_id()
+                && let Some(resources) =
+                    waterui_backend_core::ResourceContext::from_environment(&env)
+            {
+                install_app_icon(app_id.as_str(), resources);
             }
             let inspector = init_main_thread_executors();
             let app = app.clone();
@@ -616,11 +616,11 @@ fn window_mounter(
                 .await
                 .unwrap_or_else(|error| panic!("GTK GPU runtime creation failed: {error}"));
             env.insert(runtime);
-            if let Some(app_id) = app.application_id() {
-                install_app_icon(
-                    app_id.as_str(),
-                    waterui_backend_core::ResourceContext::from_environment(&env),
-                );
+            if let Some(app_id) = app.application_id()
+                && let Some(resources) =
+                    waterui_backend_core::ResourceContext::from_environment(&env)
+            {
+                install_app_icon(app_id.as_str(), resources);
             }
             let gtk_window = create_window(&app, "", 800, 600);
             // The menu bar's source outlives every mounted menu, so it

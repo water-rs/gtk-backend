@@ -172,17 +172,17 @@ fn show_anchored_overlay(
     // physical result back under the layout direction. GTK then positions
     // the popover exactly there through `pointing_to`, so the computed edge
     // is the edge actually used.
-    let logical = logical_edge(placed.edge, direction);
+    let logical = logical_edge(placed.edge(), direction);
     if placed_edge.snapshot() != logical {
         placed_edge.set(logical);
     }
-    let frame = placed.frame;
+    let frame = placed.frame();
 
     // GTK attaches the popover's near edge to `pointing_to` and centres it on
     // the rect along that edge, so the rect is the frame's far-edge midpoint.
-    // `placed.edge` is already physical — Leading/Trailing resolved — so it
+    // `placed.edge()` is already physical — Leading/Trailing resolved — so it
     // maps straight onto the GTK position.
-    let (position, attach_x, attach_y) = match placed.edge {
+    let (position, attach_x, attach_y) = match placed.edge() {
         PhysicalEdge::Top => (PositionType::Top, frame.mid_x(), frame.max_y()),
         PhysicalEdge::Bottom => (PositionType::Bottom, frame.mid_x(), frame.y()),
         PhysicalEdge::Left => (PositionType::Left, frame.max_x(), frame.mid_y()),

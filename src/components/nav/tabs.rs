@@ -6,7 +6,6 @@ use nami::{Signal, SignalExt};
 use waterui_backend_core::ChildView;
 use waterui_core::Environment;
 use waterui_core::id::Id;
-use waterui_core::views::{ViewSnapshot, Views};
 use waterui_navigation::tab::{TabStyle, TabsLayout};
 
 use crate::components::nav::enforce_single_line_labels;
@@ -44,7 +43,7 @@ pub(crate) fn render_tabs<C: ChildView<GtkRenderer>>(
     // Add each tab
     let snapshot = tabs.snapshot();
     for index in snapshot.range() {
-        let Some(id) = snapshot.get_id(index).map(|id| *id) else {
+        let Some(id) = snapshot.get_id(index) else {
             continue;
         };
         let Some(tab) = snapshot.get_view(index) else {

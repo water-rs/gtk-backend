@@ -77,6 +77,7 @@ fn resolve_bar_color(
                 .map(move |color| color.resolve(&env).snapshot())
                 .computed()
         }
+        _ => panic!("GTK backend does not support navigation bar color {color:?}"),
     }
 }
 
@@ -247,6 +248,10 @@ fn apply_stack_transition(stack: &gtk4::Stack, transition: NativeNavigationTrans
         NativeNavigationTransition::None | NativeNavigationTransition::Custom => {
             stack.set_transition_type(gtk4::StackTransitionType::None);
             stack.set_transition_duration(0);
+        }
+        _ => {
+            stack.set_transition_type(gtk4::StackTransitionType::SlideLeftRight);
+            stack.set_transition_duration(250);
         }
     }
 }
@@ -651,10 +656,10 @@ fn cached_split_host_switcher(
             let widget = existing.map_or_else(
                 || {
                     let mut renderer = GtkRenderer::new();
-                    let widget = selected.map_or_else(
-                        || renderer.render_child(placeholder.build(), &env),
-                        |selected| destination(selected, &env, &mut renderer),
-                    );
+                    let widget = match selected {
+                        None => renderer.render_child(placeholder.build(), &env),
+                        Some(selected) => destination(selected, &env, &mut renderer),
+                    };
                     widget.set_hexpand(true);
                     widget.set_vexpand(true);
                     let mut widgets = widgets.borrow_mut();

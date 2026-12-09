@@ -7,7 +7,7 @@ use gdk4::prelude::ToplevelExt as _;
 use glib::object::{Cast as _, ObjectExt as _};
 use gtk4::prelude::GtkWindowExt;
 use gtk4::{Application, ApplicationWindow};
-use nami::{Binding, Computed, Signal, SignalExt as _, signal::IntoComputed as _};
+use nami::{Binding, Computed, Signal, SignalExt as _};
 use num_traits::ToPrimitive as _;
 use waterui::window::{
     ResolvedWindowBackground, WindowBackground, WindowIcon, WindowState, WindowStyle,
@@ -859,7 +859,7 @@ pub fn painted_background(
                 unreachable!("every material was mapped to an opaque background above")
             }
         })
-        .into_computed()
+        .computed()
 }
 
 /// Applies the window's reactive background to a GTK window and keeps

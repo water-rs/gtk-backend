@@ -34,7 +34,7 @@ use waterui_controls::secure::{DynamicRange, DynamicRangeMetadata, Secure};
 use waterui_controls::sheet::Sheet;
 use waterui_controls::tooltip::Tooltip;
 use waterui_core::backend::ErasedPayload;
-use waterui_core::handler::{BoxedAction, ExtractReportExt};
+use waterui_core::handler::{BoxedAction, ReportExtraction};
 use waterui_core::layout::{LayoutPriority, Point, StretchAxis};
 use waterui_core::metadata::MetadataKey;
 use waterui_core::{
@@ -946,7 +946,7 @@ impl NativeBackendFamily for GtkRenderer {
     type Ctx = ();
     type Backend<'a> = Self;
 
-    fn reborrow(backend: &mut Self::Backend<'_>) -> Self::Backend<'_> {
+    fn reborrow<'r>(backend: &'r mut Self::Backend<'_>) -> Self::Backend<'r> {
         backend.clone()
     }
 }
@@ -1816,10 +1816,10 @@ impl NativeBackend for GtkRenderer {
         let (initial, guard) = subscribe_then_get(&signal, move |ctx| {
             if let Some(widget) = weak.upgrade() {
                 let hint = ctx.into_value();
-                widget.update_property(&[gtk4::accessible::Property::HelpText(hint.as_str())]);
+                widget.update_property(&[gtk4::accessible::Property::Description(hint.as_str())]);
             }
         });
-        widget.update_property(&[gtk4::accessible::Property::HelpText(initial.as_str())]);
+        widget.update_property(&[gtk4::accessible::Property::Description(initial.as_str())]);
         store_watcher_guard(&widget, Box::new(guard));
         widget
     }
@@ -2364,7 +2364,7 @@ impl NativeBackend for GtkRenderer {
         let widget = metadata.content.realize(self, env, ());
         let config = metadata.value.text().resolve(env);
         let content_signal = config.content();
-        let (initial, guard) = subscribe_then_get(content_signal, {
+        let (initial, guard) = subscribe_then_get(&content_signal, {
             let widget = widget.clone();
             move |ctx| {
                 let text = ctx.into_value().to_plain();
@@ -2646,6 +2646,7 @@ impl NativeBackend for GtkRenderer {
                 wrapper.add_css_class(CSS_CLASS_DYNAMIC_RANGE_HDR);
                 wrapper.remove_css_class(CSS_CLASS_DYNAMIC_RANGE_SDR);
             }
+            _ => {}
         };
         let (initial, guard) = subscribe_then_get(metadata.value.range(), {
             let wrapper = wrapper.clone();

@@ -9,7 +9,7 @@ use nami::{Binding, Signal};
 use waterui_backend_core::ChildView;
 use waterui_core::Environment;
 use waterui_core::layout::Point;
-use waterui_layout::scroll::{Axis, ScrollView};
+use waterui_layout::scroll::{Axis, ScrollTarget, ScrollView};
 
 use crate::layout::proposal::set_scroll_axes;
 use crate::renderer::GtkRenderer;
@@ -129,7 +129,9 @@ pub(crate) fn render_scroll_view<C: ChildView<GtkRenderer>>(
         let guard = generation.watch(move |_| {
             // GTK4 animates no adjustment without libadwaita, so a
             // request's animation has no motion to select: it jumps.
-            let target = *request.snapshot().target();
+            let &ScrollTarget::Point(target) = request.snapshot().target() else {
+                return;
+            };
             requested_for_watch.set(Some(target));
             let scrolled_window = scrolled_for_watch.clone();
             glib::idle_add_local_once(move || {

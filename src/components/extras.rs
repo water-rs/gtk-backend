@@ -12,7 +12,7 @@ use waterui_controls::card::{CardConfig, CardStyle};
 use waterui_controls::disclosure::DisclosureConfig;
 use waterui_controls::sheet::Sheet;
 use waterui_core::Environment;
-use waterui_core::views::{SharedAnyViews, Views};
+use waterui_core::views::SharedAnyViews;
 use waterui_layout::pager::PagerConfig;
 use waterui_layout::resizable_split::{ResizableSplitConfig, SplitOrientation};
 use waterui_text::TextConfig;
@@ -143,8 +143,8 @@ pub(crate) fn render_card<C: ChildView<GtkRenderer>>(
     let container = gtk4::Box::new(Orientation::Vertical, 6);
     container.add_css_class("card");
     match config.style {
-        CardStyle::Automatic | CardStyle::Elevated | CardStyle::Filled => {}
         CardStyle::Outlined => container.add_css_class("frame"),
+        CardStyle::Automatic | CardStyle::Elevated | CardStyle::Filled | _ => {}
     }
     if let Some(title) = config.title {
         let title_widget = render_text(title.resolve(env), env, renderer);
@@ -310,7 +310,7 @@ pub(crate) fn render_pager<C: ChildView<GtkRenderer>>(
     _renderer: &mut GtkRenderer,
 ) -> Widget {
     let (selection, pages, show_page_indicator) = config.into_parts();
-    let pages = SharedAnyViews::new(pages);
+    let pages = SharedAnyViews::from(pages);
     let container = gtk4::Box::new(Orientation::Vertical, 6);
     container.set_hexpand(true);
     container.set_vexpand(true);
@@ -347,7 +347,7 @@ pub(crate) fn render_pager<C: ChildView<GtkRenderer>>(
                 if let (Some(id), Some(page_view)) =
                     (snapshot.get_id(index), snapshot.get_view(index))
                 {
-                    let name = i32::from(*id).to_string();
+                    let name = i32::from(id).to_string();
                     let widget = page_renderer.render_child(page_view, &env);
                     stack.add_named(&widget, Some(&name));
                 }
@@ -379,10 +379,10 @@ pub(crate) fn render_pager<C: ChildView<GtkRenderer>>(
             let snapshot = pages.snapshot();
             for index in 0..snapshot.len() {
                 if let Some(id) = snapshot.get_id(index)
-                    && i32::from(*id) == raw_id
+                    && i32::from(id) == raw_id
                 {
-                    if selection.snapshot() != *id {
-                        selection.set(*id);
+                    if selection.snapshot() != id {
+                        selection.set(id);
                     }
                     break;
                 }
@@ -392,7 +392,7 @@ pub(crate) fn render_pager<C: ChildView<GtkRenderer>>(
 
     let pages_guard = pages.watch(.., {
         let rebuild_pages = Rc::clone(&rebuild_pages);
-        move |_| {
+        move |_, _| {
             let rebuild_pages = Rc::clone(&rebuild_pages);
             glib::idle_add_local_once(move || rebuild_pages());
         }
@@ -436,10 +436,7 @@ pub(crate) fn render_resizable_split<C: ChildView<GtkRenderer>>(
 
     let mut pane_widgets: Vec<Widget> = panes
         .into_iter()
-        .map(|slot| {
-            let (content, _min_extent) = slot.into_parts();
-            renderer.render_child(content, env)
-        })
+        .map(|slot| renderer.render_child(slot.content, env))
         .collect();
 
     if pane_widgets.is_empty() {
@@ -551,6 +548,15 @@ pub(crate) fn render_list_row<C: ChildView<GtkRenderer>>(
             col.append(&value_widget);
             col
         }
+        _ => {
+            let row = gtk4::Box::new(Orientation::Horizontal, 8);
+            label_widget.set_hexpand(true);
+            label_widget.set_halign(Align::Start);
+            value_widget.set_halign(Align::End);
+            row.append(&label_widget);
+            row.append(&value_widget);
+            row
+        }
     };
     container.set_hexpand(true);
     container.upcast()
@@ -629,7 +635,7 @@ pub(crate) fn render_table<C: ChildView<GtkRenderer>>(
 
     let rows_guard = config.rows().watch(.., {
         let rebuild_rows = Rc::clone(&rebuild_rows);
-        move |_| {
+        move |_, _| {
             let rebuild_rows = Rc::clone(&rebuild_rows);
             glib::idle_add_local_once(move || rebuild_rows());
         }

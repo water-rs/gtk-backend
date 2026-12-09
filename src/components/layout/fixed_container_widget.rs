@@ -21,8 +21,9 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{Widget, glib};
 use waterui_core::layout::{
-    Layout, ProposalSize, Rect, Size, StretchAxis, SubView, SubviewPlacement, ViewDimensions,
-    measure_layout, with_memoized_children,
+    Layout, LayoutError, ProposalSize, Rect, ResolvedExtent, Size, StretchAxis, SubView,
+    SubviewPlacement, ViewDimensions, measure_layout, resolve_layout_extent,
+    with_memoized_children,
 };
 use waterui_layout::stack::Axis;
 
@@ -376,6 +377,28 @@ impl WuiFixedContainer {
         dimensions
     }
 
+    /// Resolves this container's response geometry under `bounds` and `proposal`,
+    /// sharing `memo` across the negotiation.
+    pub(crate) fn layout_resolve_extent_shared(
+        &self,
+        bounds: Rect,
+        proposal: ProposalSize,
+        memo: Option<&LayoutMeasureMemo>,
+    ) -> Result<ResolvedExtent, LayoutError> {
+        let imp = self.imp();
+        let layout_borrow = imp.layout.borrow();
+        let Some(layout) = layout_borrow.as_ref() else {
+            panic!("WuiFixedContainer: missing layout (internal error)");
+        };
+        let children = imp.children.borrow();
+        let subviews: Vec<GtkSubView> = children
+            .iter()
+            .map(|(w, axis)| GtkSubView::with_memo(w.clone(), *axis, memo.cloned()))
+            .collect();
+        let refs: Vec<&dyn SubView> = subviews.iter().map(|v| v as &dyn SubView).collect();
+        resolve_layout_extent(layout.as_ref(), bounds, proposal, &refs)
+    }
+
     /// Runs the layout engine at `width`×`height` and allocates each child at
     /// its resulting placement.
     #[allow(
@@ -685,6 +708,14 @@ mod tests {
                 .collect()
         }
 
+        fn resolve_extent(
+            &self,
+            input: waterui_core::layout::PlacementInput,
+            _children: &[&dyn SubView],
+        ) -> Result<Rect, LayoutError> {
+            Ok(ResolvedExtent::centred(input.bounds, input.answer)?.rect)
+        }
+
         fn explicit_vertical_alignments(&self) -> Vec<VerticalAlignment> {
             self.vertical_guide
                 .map(|(alignment, _)| vec![alignment])
@@ -939,14 +970,14 @@ mod tests {
         init();
         let env = Environment::new();
         let mut renderer = GtkRenderer::new();
-        let (handler, dynamic) = waterui_core::dynamic::Dynamic::new();
+        let (handler, dynamic) = waterui_core::dynamic::Dynamic::<AnyView>::new();
         let host = renderer.render(dynamic, &env);
 
         // Deliver before any content exists: the packet is retained on the host.
         let chosen = ProposalSize::new(Some(64.0), Some(48.0));
         deliver_proposal(&host, chosen);
 
-        handler.set(waterui_layout::spacer::Spacer::new(8.0));
+        handler.set(AnyView::new(waterui_layout::spacer::Spacer::new(8.0)));
         let context = glib::MainContext::default();
         while context.iteration(false) {}
 
@@ -959,9 +990,9 @@ mod tests {
 
         // A replacement child that is a layout container inherits the packet
         // the host retained — a leaf carries no packet of its own.
-        handler.set(waterui_layout::stack::vstack((
+        handler.set(AnyView::new(waterui_layout::stack::vstack((
             waterui_layout::spacer::Spacer::new(8.0),
-        )));
+        ))));
         while context.iteration(false) {}
 
         let child = host.first_child().expect("stack content not rendered");
@@ -978,7 +1009,7 @@ mod tests {
         );
 
         // A non-stretching child flips every live answer back.
-        handler.set(waterui_core::Str::from("text"));
+        handler.set(AnyView::new(waterui_core::Str::from("text")));
         while context.iteration(false) {}
         assert_eq!(query_axis(&host), Some(StretchAxis::None));
         assert_eq!(query_priority(&host), Some(0));

@@ -33,7 +33,7 @@ use gtk4::{Orientation, Widget};
 use waterui_backend_core::ChildView;
 use waterui_core::Environment;
 use waterui_graphics::backend::filtrate::{
-    EffectContext, EffectFrameClock, EffectInput, EffectOutput, ShapeTextures,
+    EffectContext, EffectFrameClock, EffectInput, EffectOutput, PipelineCache,
 };
 use waterui_graphics::backend::{AnyEffect, ErasedEffect, FilteredView, ParamGuards};
 
@@ -62,7 +62,6 @@ pub struct PixelSize {
 pub struct CachedTexture {
     size: PixelSize,
     texture: wgpu::Texture,
-    view: wgpu::TextureView,
 }
 
 impl CachedTexture {
@@ -89,12 +88,7 @@ impl CachedTexture {
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            *slot = Some(Self {
-                size,
-                texture,
-                view,
-            });
+            *slot = Some(Self { size, texture });
         }
         slot.as_ref().unwrap()
     }
@@ -312,6 +306,7 @@ mod imp {
                     context.make_current();
                     state.presented = None;
                     state.input_texture = None;
+                    state.pipeline_cache = None;
                     state.wgpu_queue = None;
                     state.wgpu_device = None;
                     state.wgpu_adapter = None;
@@ -354,6 +349,7 @@ mod imp {
         pub wgpu_adapter: Option<wgpu::Adapter>,
         pub wgpu_device: Option<wgpu::Device>,
         pub wgpu_queue: Option<wgpu::Queue>,
+        pub pipeline_cache: Option<Rc<PipelineCache>>,
         /// Where the async bring-up stands. The effect holds wgpu objects
         /// across `setup`, so a new context means a new setup — the same
         /// re-setup the GPU surface path runs.
@@ -424,6 +420,7 @@ mod imp {
                     wgpu_adapter: None,
                     wgpu_device: None,
                     wgpu_queue: None,
+                    pipeline_cache: None,
                     setup_phase: SetupPhase::Idle,
                     capture_dirty: true,
                     capture_size: None,
@@ -681,6 +678,7 @@ impl imp::FilteredHost {
                             }));
                             state.wgpu_device = Some(device);
                             state.wgpu_queue = Some(queue);
+                            state.pipeline_cache = Some(Rc::new(PipelineCache::new()));
                             state.setup_phase = SetupPhase::Idle;
                         }
                         Err(error) => {
@@ -696,21 +694,22 @@ impl imp::FilteredHost {
     /// Runs the effect's `setup` once the device exists, with the context
     /// made current on every poll.
     fn init_filter(&self, gl_context: &gdk4::GLContext) {
-        let (device, queue, mut effect, gl_resolver) = {
+        let (device, queue, pipeline_cache, mut effect, gl_resolver) = {
             let mut state = self.state.borrow_mut();
             if state.setup_phase != SetupPhase::Idle {
                 return;
             }
-            let (Some(device), Some(queue), Some(gl_resolver), Some(effect)) = (
+            let (Some(device), Some(queue), Some(pipeline_cache), Some(gl_resolver), Some(effect)) = (
                 state.wgpu_device.clone(),
                 state.wgpu_queue.clone(),
+                state.pipeline_cache.clone(),
                 state.gl_resolver.clone(),
                 state.effect.take(),
             ) else {
                 return;
             };
             state.setup_phase = SetupPhase::RequestingEffect;
-            (device, queue, effect, gl_resolver)
+            (device, queue, pipeline_cache, effect, gl_resolver)
         };
 
         let generation = self.state.borrow().generation;
@@ -725,6 +724,7 @@ impl imp::FilteredHost {
                     queue: &queue,
                     input_format: wgpu::TextureFormat::Rgba8Unorm,
                     output_format: wgpu::TextureFormat::Rgba8Unorm,
+                    pipelines: &pipeline_cache,
                 };
                 effect
                     .setup(&context)
@@ -783,7 +783,7 @@ impl imp::FilteredHost {
     /// so the next snapshot retries.
     fn capture_and_filter(&self, obj: &FilteredHost, child: &gtk4::Widget) -> Option<bool> {
         let gpu = self.gpu_parts()?;
-        let Some((input_texture, input_view)) = self.capture_child(obj, child, &gpu) else {
+        let Some(input_texture) = self.capture_child(obj, child, &gpu) else {
             // An empty child subtree is a legitimate empty frame — present
             // nothing, but do consume the dirty flag.
             let mut state = self.state.borrow_mut();
@@ -791,7 +791,12 @@ impl imp::FilteredHost {
             state.capture_dirty = false;
             return Some(false);
         };
-        let needs_redraw = self.render_filtered(&gpu, &input_texture, input_view);
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "display scale factors are small positive integers"
+        )]
+        let length_scale = obj.scale_factor().max(1) as f32;
+        let needs_redraw = self.render_filtered(&gpu, &input_texture, length_scale);
         self.state.borrow_mut().capture_dirty = false;
         Some(needs_redraw)
     }
@@ -807,7 +812,7 @@ impl imp::FilteredHost {
         obj: &FilteredHost,
         child: &gtk4::Widget,
         gpu: &GpuParts,
-    ) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+    ) -> Option<wgpu::Texture> {
         // Snapshot the child into its own `Snapshot` and rasterize the node
         // at device resolution: the capture is the filter's input, so it has
         // to carry real pixels, not logical units.
@@ -845,7 +850,7 @@ impl imp::FilteredHost {
         // writes and corrupted per-context state rather than a clean error.
         gpu.gl_context.make_current();
 
-        let (input_texture, input_view) = {
+        let input_texture = {
             let mut state = self.state.borrow_mut();
             let input = CachedTexture::get_or_create(
                 &mut state.input_texture,
@@ -853,7 +858,7 @@ impl imp::FilteredHost {
                 "waterui_gtk_applied_filter_input",
                 gpu.size,
             );
-            (input.texture.clone(), input.view.clone())
+            input.texture.clone()
         };
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -876,7 +881,7 @@ impl imp::FilteredHost {
                 depth_or_array_layers: 1,
             },
         );
-        Some((input_texture, input_view))
+        Some(input_texture)
     }
 
     /// Runs the filter into a fresh share-group GL texture and publishes it
@@ -885,7 +890,7 @@ impl imp::FilteredHost {
         &self,
         gpu: &GpuParts,
         input_texture: &wgpu::Texture,
-        input_view: wgpu::TextureView,
+        length_scale: f32,
     ) -> bool {
         // The output lives in a GL texture GDK will own, so wgpu renders into
         // a framebuffer wrapped around it rather than a device-created
@@ -947,8 +952,6 @@ impl imp::FilteredHost {
                 wgpu::TextureUses::UNINITIALIZED,
             )
         };
-        let output_view = output_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -961,26 +964,9 @@ impl imp::FilteredHost {
                 .effect
                 .as_mut()
                 .expect("FilteredView used before setup");
-            let input = EffectInput {
-                device: &gpu.device,
-                queue: &gpu.queue,
-                texture: input_texture,
-                view: input_view,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                width: gpu.size.width,
-                height: gpu.size.height,
-                timing,
-                shape: ShapeTextures::default(),
-            };
-            let output = EffectOutput {
-                device: &gpu.device,
-                queue: &gpu.queue,
-                texture: &output_texture,
-                view: output_view,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                width: output_size.width,
-                height: output_size.height,
-            };
+            let input =
+                EffectInput::new(&gpu.device, &gpu.queue, input_texture, timing, length_scale);
+            let output = EffectOutput::new(&gpu.device, &gpu.queue, &output_texture);
             effect
                 .encode_render(&input, &output, &mut encoder)
                 .unwrap_or_else(|error| panic!("FilteredView: effect render failed: {error}"))

@@ -12,7 +12,7 @@ use nami::Signal;
 use waterui_backend_core::{Child, ChildView};
 use waterui_controls::list::ListConfig;
 use waterui_core::Environment;
-use waterui_core::views::{SharedAnyViews, ViewSnapshot, Views};
+use waterui_core::views::SharedAnyViews;
 
 use crate::components::layout::keyed_model::{KeyedModel, list_item_id};
 use crate::layout::proposal::{forward_box_content_slot, reoffer_proposal, set_scroll_axes};
@@ -53,7 +53,7 @@ pub(crate) fn render_list<C: ChildView<GtkRenderer>>(
             let id = initial_snapshot
                 .get_id(index)
                 .expect("List contents must provide an ID for every row");
-            i32::from(*id)
+            i32::from(id)
         })
         .collect::<Vec<_>>();
     model.reconcile(&initial_ids);
@@ -73,7 +73,7 @@ pub(crate) fn render_list<C: ChildView<GtkRenderer>>(
                 .get_id(index)
                 .expect("GTK List position must exist in WaterUI contents");
             assert_eq!(
-                i32::from(*current_id),
+                i32::from(current_id),
                 id,
                 "GTK List model position must match WaterUI contents"
             );
@@ -102,14 +102,14 @@ pub(crate) fn render_list<C: ChildView<GtkRenderer>>(
             // spacing occupy.
             forward_box_content_slot(&row_box.content_box(), &content_widget);
 
-            if edits.can_delete(*current_id) {
+            if edits.can_delete(current_id) {
                 let delete_btn = gtk4::Button::from_icon_name("edit-delete-symbolic");
                 delete_btn.add_css_class("destructive-action");
                 delete_btn.add_css_class("flat");
 
                 let env_clone = env.clone();
                 let edits = edits.clone();
-                let row_id = *current_id;
+                let row_id = current_id;
                 delete_btn.connect_clicked(move |_| {
                     edits.delete(&env_clone, row_id);
                 });
@@ -168,7 +168,7 @@ pub(crate) fn render_list<C: ChildView<GtkRenderer>>(
             let ids = snapshot
                 .range()
                 .filter_map(|index| snapshot.get_id(index))
-                .map(|id| i32::from(*id))
+                .map(i32::from)
                 .collect::<Vec<_>>();
             let model = Rc::clone(&model);
             glib::idle_add_local_once(move || {
@@ -190,7 +190,7 @@ pub(crate) fn render_list<C: ChildView<GtkRenderer>>(
             let Some(index) = snapshot.range().find(|&index| {
                 snapshot
                     .get_id(index)
-                    .and_then(|row_id| row_tags.tag(*row_id))
+                    .and_then(|row_id| row_tags.tag(row_id))
                     == Some(target)
             }) else {
                 return;

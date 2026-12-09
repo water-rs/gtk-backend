@@ -238,7 +238,7 @@ fn watch_resolved_fonts(
     styled
         .chunks()
         .iter()
-        .map(|(_, style)| style.font.resolve(env))
+        .map(|(_, style)| style.get_font().resolve(env))
         .filter(|signal| {
             signal
                 .identity()
@@ -323,39 +323,39 @@ fn styled_to_markup(content: StyledStr, env: &Environment, sensitive: bool) -> S
 
 fn style_to_markup_attrs(style: &Style, env: &Environment, sensitive: bool) -> String {
     let mut attrs = String::new();
-    let resolved_font: ResolvedFont = style.font.resolve(env).snapshot();
-    let font_size = resolved_font.size.max(1.0);
+    let resolved_font: ResolvedFont = style.get_font().resolve(env).snapshot();
+    let font_size = resolved_font.size().max(1.0);
     let _ = write!(attrs, " size=\"{font_size:.2}pt\"");
     let _ = write!(
         attrs,
         " weight=\"{}\"",
-        font_weight_to_pango_value(resolved_font.weight)
+        font_weight_to_pango_value(resolved_font.weight())
     );
 
     // A named family verbatim; otherwise the design, as the fontconfig generic
     // Pango resolves to the platform's own face. The proportional default is
     // what Pango uses when no family is given at all.
-    if let Some(family) = resolved_font.family
+    if let Some(family) = resolved_font.family()
         && !family.is_empty()
     {
         let family = escape_markup_attr(family.as_str());
         let _ = write!(attrs, " font_family=\"{family}\"");
     } else {
-        match resolved_font.design {
+        match resolved_font.design() {
             FontDesign::Default => {}
             FontDesign::Monospaced => attrs.push_str(" font_family=\"monospace\""),
         }
     }
 
-    if style.italic {
+    if style.get_italic() {
         attrs.push_str(" style=\"italic\"");
     }
 
-    if style.underline {
+    if style.get_underline() {
         attrs.push_str(" underline=\"single\"");
     }
 
-    if style.strikethrough {
+    if style.get_strikethrough() {
         attrs.push_str(" strikethrough=\"true\"");
     }
 
@@ -368,8 +368,7 @@ fn style_to_markup_attrs(style: &Style, env: &Environment, sensitive: bool) -> S
     // color at all. When no slot is installed the label keeps GTK's own
     // default color.
     let foreground = style
-        .foreground
-        .as_ref()
+        .get_foreground()
         .map(|foreground| foreground.resolve(env).snapshot())
         .or_else(|| {
             if sensitive {
@@ -382,7 +381,7 @@ fn style_to_markup_attrs(style: &Style, env: &Environment, sensitive: bool) -> S
         emit_color_attrs(&mut attrs, "foreground", foreground);
     }
 
-    if let Some(background) = &style.background {
+    if let Some(background) = style.get_background() {
         emit_color_attrs(&mut attrs, "background", background.resolve(env).snapshot());
     }
 

@@ -27,8 +27,9 @@ use waterui_controls::menu::{
     Menu, ResolvedCommand, ResolvedMenuItem, Shortcut, ShortcutKey, ShortcutNamedKey,
     resolve_menu_bar_items,
 };
+use waterui_core::extract::Extractor;
 use waterui_core::handler::SharedAction;
-use waterui_core::{Environment, Str, impl_extractor};
+use waterui_core::{Environment, Str};
 
 use crate::components::menu::{close_window_command, quit_command};
 
@@ -150,7 +151,15 @@ pub fn shortcut_label(shortcut: &Shortcut) -> String {
 #[derive(Clone, Debug)]
 pub struct OwnerWindow(glib::WeakRef<gtk4::Window>);
 
-impl_extractor!(OwnerWindow);
+impl Extractor for OwnerWindow {
+    fn extract(env: &Environment) -> Result<Self, waterui_core::Error> {
+        env.get::<Self>().cloned().ok_or_else(|| {
+            waterui_core::Error::msg(
+                "OwnerWindow is not installed in the environment; call install_menu_shortcuts on the window",
+            )
+        })
+    }
+}
 
 impl OwnerWindow {
     /// Asks the window to close through its ordinary close path, so closing
@@ -684,9 +693,12 @@ mod tests {
             &popover,
             vec![
                 ResolvedMenuItem::Command(
-                    counting_command("Open", Shortcut::new('o').command(), &fired).resolve(&env),
+                    counting_command("Open", Shortcut::new('o').command(), &fired)
+                        .resolve::<waterui_core::AnyView>(&env),
                 ),
-                ResolvedMenuItem::Command("Plain".action(|| {}).resolve(&env)),
+                ResolvedMenuItem::Command(
+                    "Plain".action(|| {}).resolve::<waterui_core::AnyView>(&env),
+                ),
             ],
             &env,
         );
@@ -823,7 +835,7 @@ mod tests {
         let app_env = Environment::new();
         let mut window_env = app_env.clone();
         window_env.insert(MenuShortcutRegistry::default());
-        window_env.insert(WindowMark("main"));
+        window_env.insert(waterui_core::extract::State(WindowMark("main")));
         let seen: Rc<Cell<Option<&'static str>>> = Rc::default();
         let menu_bar = Computed::constant(vec![
             Menu::new(
@@ -831,7 +843,7 @@ mod tests {
                 "Mark"
                     .action({
                         let seen = seen.clone();
-                        move |waterui_core::extract::Use(mark): waterui_core::extract::Use<
+                        move |waterui_core::extract::State(mark): waterui_core::extract::State<
                             WindowMark,
                         >| seen.set(Some(mark.0))
                     })
@@ -1077,7 +1089,7 @@ mod windowed_tests {
             "Copy"
                 .action(counter_action(&fired))
                 .shortcut(Shortcut::new('j').command())
-                .resolve(&env),
+                .resolve::<waterui_core::AnyView>(&env),
         )];
 
         sentinel.press_and_drain("ctrl+j");
